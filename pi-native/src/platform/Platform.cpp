@@ -6,6 +6,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #endif
 
 namespace it::platform {
@@ -56,14 +57,57 @@ bool acquireSingleInstance() {
     return GetLastError() != ERROR_ALREADY_EXISTS;
 }
 
+namespace {
+std::wstring widen(const std::string& s) {
+    std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), static_cast<int>(w.size()));
+    if (!w.empty()) w.pop_back();  // terminator
+    return w;
+}
+std::string narrow(const wchar_t* w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+}  // namespace
+
 void showError(const std::string& title, const std::string& message) {
     std::fprintf(stderr, "%s: %s\n", title.c_str(), message.c_str());
-    auto widen = [](const std::string& s) {
-        std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0)), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), static_cast<int>(w.size()));
-        return w;
-    };
     MessageBoxW(nullptr, widen(message).c_str(), widen(title).c_str(), MB_OK | MB_ICONERROR);
+}
+
+std::string pickFolder(void* ownerHwnd, const std::string& title, const std::string& startDir) {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::string result;
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        DWORD flags = 0;
+        dlg->GetOptions(&flags);
+        dlg->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        dlg->SetTitle(widen(title).c_str());
+        if (!startDir.empty()) {
+            IShellItem* start = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(widen(startDir).c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+                dlg->SetFolder(start);
+                start->Release();
+            }
+        }
+        if (SUCCEEDED(dlg->Show(static_cast<HWND>(ownerHwnd)))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item))) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                    result = narrow(path);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return result;
 }
 
 #else
@@ -87,6 +131,7 @@ bool acquireSingleInstance() { return true; }
 void showError(const std::string& title, const std::string& message) {
     std::fprintf(stderr, "%s: %s\n", title.c_str(), message.c_str());
 }
+std::string pickFolder(void*, const std::string&, const std::string&) { return {}; }
 #endif
 
 }  // namespace it::platform

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 
 #include "render/MathUtil.h"
 
@@ -31,18 +32,37 @@ size_t TextureStreamer::residentCount() { return gResidentCount; }
 
 TextureStreamer::TextureStreamer(AsyncLoader& loader) : loader_(loader) {}
 
-void TextureStreamer::setSequence(std::shared_ptr<ImageSource> src, std::vector<std::string> keys) {
+void TextureStreamer::setSequence(std::shared_ptr<ImageSource> src, std::vector<std::string> keys,
+                                  std::vector<std::string> firstKeys) {
     src_ = std::move(src);
+    stableKeys_ = !src_ || src_->keysAreStable();
+    if (!stableKeys_) cache_.clear();
+    recent_.clear();  // frames of the previous source
     master_ = std::move(keys);
     deck_.clear();
     clearBuffer();
+    // Served once each before the normal deck (video: frames saved by the last run, for a quick start).
+    std::shuffle(firstKeys.begin(), firstKeys.end(), rng());
+    first_.assign(firstKeys.begin(), firstKeys.end());
+}
+
+void TextureStreamer::replaceKeys(std::vector<std::string> keys) {
+    master_ = std::move(keys);
+    deck_.clear();  // next draws come from the new list; buffered and on-screen images stay
+    failStreak_ = 0;
+    retryAt_ = 0.0;
 }
 
 void TextureStreamer::configure(size_t maxBuffer, size_t preloadTarget, int maxEdge) {
     if (maxEdge != maxEdge_) {
         maxEdge_ = maxEdge;
-        clearBuffer();  // buffered textures were decoded at the old size
-        cache_.clear();
+        // Buffered textures were decoded at the old size. Images from a file are cheap to decode
+        // again; video frames are not (and a slightly different size doesn't matter), so keep those.
+        if (stableKeys_) {
+            clearBuffer();
+            cache_.clear();
+            recent_.clear();
+        }
     }
     maxBuffer_ = std::max<size_t>(1, maxBuffer);
     preload_ = std::max<size_t>(1, preloadTarget);
@@ -80,6 +100,11 @@ void TextureStreamer::refillDeck() {
 }
 
 bool TextureStreamer::nextKey(std::string& key) {
+    if (!first_.empty()) {
+        key = std::move(first_.front());
+        first_.pop_front();
+        return true;
+    }
     if (deck_.empty()) refillDeck();
     if (deck_.empty()) return false;
     key = std::move(deck_.front());
@@ -88,12 +113,14 @@ bool TextureStreamer::nextKey(std::string& key) {
 }
 
 void TextureStreamer::refill() {
-    if (!src_ || master_.empty()) return;
+    if (!src_ || (master_.empty() && first_.empty())) return;
     if (failStreak_ > 20 && nowSeconds() < retryAt_) return;  // source unavailable: back off
     while (ready_.size() + decoded_.size() + inflight_ < maxBuffer_ && inflight_ < kMaxInflight) {
         std::string key;
         if (!nextKey(key)) return;
-        if (auto it = cache_.find(key); it != cache_.end()) {
+        // Stable keys: a texture still on screen is shared instead of decoded again. A video key
+        // gives a new random frame every time, so it is always decoded.
+        if (auto it = cache_.find(key); stableKeys_ && it != cache_.end()) {
             if (auto shared = it->second.lock()) {  // already resident: reuse, no decode
                 ready_.push_back(std::move(shared));
                 continue;
@@ -134,11 +161,12 @@ void TextureStreamer::update(size_t byteBudget, int maxUploads) {
         tex->opaque[3] = d.img.opaqueV1;
         tex->bytes = d.img.bytes() * 4 / 3;  // + mip chain
         tex->key = d.key;
+        tex->label = std::move(d.img.label);
         gResidentBytes += tex->bytes;
         ++gResidentCount;
         bytes += d.img.bytes();
         ++uploads;
-        cache_[d.key] = tex;
+        if (stableKeys_) cache_[d.key] = tex;
         ready_.push_back(std::move(tex));
         decoded_.pop_front();
     }
@@ -152,11 +180,46 @@ void TextureStreamer::update(size_t byteBudget, int maxUploads) {
 }
 
 TexRef TextureStreamer::take() {
-    if (ready_.empty()) return nullptr;
+    if (ready_.empty()) {
+        // Video frames: a mode that uses images faster than they can be grabbed (the grid flying
+        // fast) gets a frame shown a while ago instead of an empty tile. Least recently shown first.
+        // A frame that is no longer on screen (only this pool still holds it), so the same picture is
+        // not shown twice at once. If every remembered frame is visible the caller waits, unless the
+        // mode needs more pictures than can ever be ready (setAllowVisibleReuse).
+        if (stableKeys_ || recent_.empty()) return nullptr;
+        const size_t n = recent_.size();
+        const size_t start = std::uniform_int_distribution<size_t>(0, n - 1)(rng());
+        size_t pick = n;
+        for (size_t k = 0; k < n && pick == n; ++k)
+            if (recent_[(start + k) % n].use_count() == 1) pick = (start + k) % n;
+        if (pick == n) {
+            // Only with enough different frames to spread over, and the least-shown of a few random
+            // candidates, so repeats are spread thin instead of one frame filling the screen.
+            if (!allowVisibleReuse_ || n < std::min<size_t>(maxBuffer_, kRecentFrames)) return nullptr;
+            long fewest = std::numeric_limits<long>::max();
+            for (int s = 0; s < 8; ++s) {
+                const size_t i = std::uniform_int_distribution<size_t>(0, n - 1)(rng());
+                if (recent_[i].use_count() < fewest) {
+                    fewest = recent_[i].use_count();
+                    pick = i;
+                }
+            }
+            ++reusedVisible_;
+        }
+        TexRef t = recent_[pick];
+        recent_.erase(recent_.begin() + static_cast<std::ptrdiff_t>(pick));
+        recent_.push_back(t);
+        ++reused_;
+        return t;
+    }
     TexRef t = std::move(ready_.front());
     ready_.pop_front();
     ++takenSinceReset_;
-    lastTaken_ = t->key;
+    lastTaken_ = t->label.empty() ? t->key : t->label;
+    if (!stableKeys_) {
+        recent_.push_back(t);
+        while (recent_.size() > std::max(kRecentFrames, maxBuffer_)) recent_.pop_front();
+    }
     return t;
 }
 

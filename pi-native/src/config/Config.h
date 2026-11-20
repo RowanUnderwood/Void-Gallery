@@ -91,6 +91,17 @@ struct PiSettings {
     int textureMemoryMB = 600;         // budget used to pick per-mode texture size
     std::string localFolder;           // replaces browser upload: images loaded from this directory
     bool useLocalFolder = false;
+    // Video folder (Windows build with ffmpeg only): random stills grabbed from the videos under
+    // videoFolder (searched recursively) as the images are needed.
+    bool useVideoFolder = false;
+    std::string videoFolder;
+    bool videoSkipEnds = true;         // avoid intros and credits
+    std::string videoSkipMode = "auto";  // "auto" (tiers by length) | "custom" (minutes below)
+    double videoSkipStartMin = 2.0;
+    double videoSkipEndMin = 4.0;
+    double videoMinLengthSec = 60.0;   // skip shorter videos (samples, trailers)
+    bool videoRejectBlack = true;      // retry dark / flat frames (fades, scene cuts)
+    bool videoCropLetterbox = true;    // cut off black bars
 };
 
 struct Globals {
@@ -137,6 +148,11 @@ constexpr int kMaxShadowRes = 512;
 constexpr int kMaxMsaa = 4;
 constexpr double kMaxRenderScale = 1.0;
 constexpr int kMaxSpots = 4;
+#endif
+#if defined(IT_VIDEO)
+constexpr bool kVideo = true;   // video-folder image source (Windows build with ffmpeg)
+#else
+constexpr bool kVideo = false;
 #endif
 // Shader array sizes (must be >= the largest platform value above).
 constexpr int kShaderLights = 8;

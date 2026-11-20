@@ -4,14 +4,24 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
+#include <functional>
 #include <thread>
 
+#include "assets/VideoIndex.h"
 #include "modes/FloatingMode.h"
 #include "modes/GridMode.h"
 #include "modes/MazeMode.h"
 #include "modes/TunnelMode.h"
 #include "platform/Platform.h"
+
+#if defined(IT_VIDEO)
+#include "assets/VideoSource.h"
+#endif
+#if defined(IT_WINDOWS)
+#include <SDL_syswm.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -51,6 +61,11 @@ int App::run(const AppOptions& opts) {
         if (cfg_.modes.count(opts_.benchMode)) cfg_.activeMode = opts_.benchMode;
         else std::fprintf(stderr, "[app] unknown bench mode '%s'\n", opts_.benchMode.c_str());
     }
+    // Random mode on a video folder starts in the maze: it shows few images at a time, so the
+    // frame reserve fills up before a hungry mode (grid) needs it.
+    if (caps::kVideo && opts_.benchMode.empty() && cfg_.globals.pi.randomMode && cfg_.globals.pi.useVideoFolder &&
+        !cfg_.globals.pi.videoFolder.empty())
+        cfg_.activeMode = "maze";
     if (opts_.saver == SaverMode::Preview) {  // the control-panel preview is ~150 px wide: keep it cheap
         auto& pi = cfg_.globals.pi;
         pi.renderScale = 1.0;
@@ -356,6 +371,11 @@ void App::loadSequence() {
     auto& g = cfg_.globals;
     std::vector<std::string> keys;
     manifest_.clear();
+    videoActive_ = false;
+    if (customFiles_.empty() && startVideoSequence()) {
+        rebuildMode();
+        return;
+    }
     if (!customFiles_.empty()) {
         keys = customFiles_;
     } else if (g.pi.useLocalFolder && !g.pi.localFolder.empty()) {
@@ -384,6 +404,124 @@ void App::loadSequence() {
     rebuildMode();
 }
 
+// ---------------------------------------------------------------------------- video folder
+#if defined(IT_VIDEO)
+namespace {
+VideoGrabOptions grabOptions(const PiSettings& pi) {
+    VideoGrabOptions o;
+    o.skipEnds = pi.videoSkipEnds;
+    o.customSkip = pi.videoSkipMode == "custom";
+    o.skipStartMin = pi.videoSkipStartMin;
+    o.skipEndMin = pi.videoSkipEndMin;
+    o.minLengthSec = pi.videoMinLengthSec;
+    o.rejectBlack = pi.videoRejectBlack;
+    o.cropLetterbox = pi.videoCropLetterbox;
+    return o;
+}
+}  // namespace
+
+bool App::startVideoSequence() {
+    const auto& pi = cfg_.globals.pi;
+    if (!pi.useVideoFolder || pi.videoFolder.empty()) return false;
+    if (!videoIndex_) {
+        // Next to the download cache: %LOCALAPPDATA%\ImageTunnel\cache\videoindex.json
+        videoIndex_ = std::make_shared<VideoIndex>(opts_.cacheDir + "/videoindex.json");
+        videoSource_ = std::make_shared<VideoSource>(videoIndex_);
+    }
+    videoSource_->setOptions(grabOptions(pi));
+    videoIndex_->setRoot(pi.videoFolder);  // saved list now (if any), rescan in the background
+    videoGen_ = videoIndex_->generation();
+    // Warm-start pool: frames saved by earlier runs for this folder are shown first.
+    char hash[32];
+    std::snprintf(hash, sizeof(hash), "%016llx",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(pi.videoFolder)));
+    auto pooled = videoSource_->setPool(opts_.cacheDir + "/videoframes/" + hash);
+    std::printf("[video] %zu saved frames for a quick start\n", pooled.size());
+    videoActive_ = true;  // before setSequence + configureStreamer: picks the video reserve
+    streamer_->setSequence(videoSource_, videoIndex_->usable(pi.videoMinLengthSec), std::move(pooled));
+    return true;
+}
+
+void App::updateVideo() {
+    if (!videoActive_) return;
+    const uint64_t gen = videoIndex_->generation();
+    if (gen != videoGen_) {  // a scan finished: swap in the new list without dropping what's on screen
+        videoGen_ = gen;
+        auto keys = videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec);
+        streamer_->replaceKeys(std::move(keys));
+    }
+    videoIndex_->saveIfDirty(time_);
+}
+
+void App::applyVideoOptions() {
+    if (!videoSource_) return;
+    videoSource_->setOptions(grabOptions(cfg_.globals.pi));
+    if (videoActive_) streamer_->replaceKeys(videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec));
+}
+
+std::string App::videoStatus(bool forOverlay) const {
+    if (!videoIndex_) return forOverlay ? std::string() : "Not scanned yet";
+    const auto p = videoIndex_->progress(cfg_.globals.pi.videoMinLengthSec);
+    std::string s;
+    if (!p.error.empty()) return p.error;
+    if (p.scanning) {
+        std::string cur = p.current;
+        if (cur.size() > 70) cur = "..." + cur.substr(cur.size() - 67);
+        s = (p.haveList && !p.partial ? "Refreshing: " : "Scanning: ") + std::to_string(p.found) + " videos in " +
+            std::to_string(p.folders) + " folders" + (p.partial ? " (showing those found so far)" : "") + "\n" +
+            cur;
+        if (forOverlay || !p.haveList || p.partial) return s;
+        s += "\n";
+    }
+    if (p.haveList) {
+        s += std::to_string(p.videos) + " videos";
+        if (p.unusable) s += " (" + std::to_string(p.unusable) + " unreadable or too short)";
+        if (p.scannedAt > 0) {
+            const std::time_t t = static_cast<std::time_t>(p.scannedAt);
+            char buf[64];
+            if (std::strftime(buf, sizeof(buf), ", scanned %d %b %H:%M", std::localtime(&t))) s += buf;
+        }
+    }
+    return s;
+}
+#else
+bool App::startVideoSequence() { return false; }
+void App::updateVideo() {}
+void App::applyVideoOptions() {}
+std::string App::videoStatus(bool) const { return {}; }
+#endif
+
+void App::browseFolder(bool video) {
+    void* owner = nullptr;
+#if defined(IT_WINDOWS)
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (SDL_GetWindowWMInfo(window_, &info) && info.subsystem == SDL_SYSWM_WINDOWS) owner = info.info.win.window;
+#endif
+    auto& pi = cfg_.globals.pi;
+    std::string& target = video ? pi.videoFolder : pi.localFolder;
+    const std::string picked =
+        platform::pickFolder(owner, video ? "Choose the video folder" : "Choose the image folder", target);
+    if (picked.empty()) return;
+    target = picked;
+    pi.useVideoFolder = video;
+    pi.useLocalFolder = !video;
+    customFiles_.clear();
+    loadSequence();
+}
+
+// Video frames: at most 1280 px on the long side (keeps 720p sources whole; 1080p is barely softer
+// on a painting or tile) and never more than the quality setting allows.
+int App::videoTextureEdge() const { return std::min(1280, effectiveTextureEdge(1280)); }
+
+// Reserve of ready video frames: 40% of the texture budget, 48..300 frames.
+size_t App::videoReserveFrames() const {
+    const double e = videoTextureEdge();
+    const double frameBytes = e * e * 9.0 / 16.0 * 4.0 * (4.0 / 3.0);  // 16:9 RGBA + mips
+    const double budget = cfg_.globals.pi.textureMemoryMB * 1024.0 * 1024.0 * 0.4;
+    return std::clamp<size_t>(static_cast<size_t>(budget / frameBytes), 48, 300);
+}
+
 int App::effectiveTextureEdge(int preferred) const {
     // Desktop: the mode's preference is a Pi-sized hint; let the quality setting decide.
     int edge = caps::kDesktop ? cfg_.globals.pi.maxTextureEdge : std::min(preferred, cfg_.globals.pi.maxTextureEdge);
@@ -393,6 +531,25 @@ int App::effectiveTextureEdge(int preferred) const {
 
 void App::configureStreamer() {
     const size_t needed = std::max<size_t>(1, mode_->texturesNeeded());
+    if (videoActive_) {
+        // Video frames are slow to make (disk / network seeks), so keep grabbing ahead into a reserve
+        // sized by the texture budget, not by the current mode: quiet modes (maze, floating) then
+        // stock up for hungry ones (grid). A mode switch keeps the reserve (see configure()).
+        const size_t reserve = videoReserveFrames();
+        int edge = videoTextureEdge();
+        // Like the image path below: smaller frames for a mode with very many images (a big grid).
+        const double budget = cfg_.globals.pi.textureMemoryMB * 1024.0 * 1024.0;
+        auto estimate = [&](int e) {
+            return static_cast<double>(needed + reserve) * e * e * 9.0 / 16.0 * 4.0 * (4.0 / 3.0);
+        };
+        while (edge > 256 && estimate(edge) > budget) edge = edge * 3 / 4;
+        streamer_->configure(reserve, std::min<size_t>(needed, 10), edge);
+        // A mode that needs more pictures than the reserve can ever hold would otherwise show gaps:
+        // let it reuse frames that are still on screen too (off-screen ones are preferred).
+        streamer_->setAllowVisibleReuse(needed > reserve);
+        streamer_->setAnisotropy(cfg_.cur().anisotropyLevel);
+        return;
+    }
     const size_t buffer = std::clamp<size_t>(needed / 3, 12, caps::kDesktop ? 96 : 48);
     int edge = effectiveTextureEdge(mode_->preferredTextureEdge());
     // Shrink the decode size until the worst case (all visible + buffered at full size) fits the budget.
@@ -497,6 +654,22 @@ void App::applyActions(const UiActions& a) {
         if (maze_) maze_->resetSpotColors();
     }
     if (a.clearCustom) customFiles_.clear();
+    if (a.browseLocalFolder || a.browseVideoFolder) {
+        browseFolder(a.browseVideoFolder);
+        return;
+    }
+    if (a.videoOptionsChanged) applyVideoOptions();
+    if (a.rescanVideos) {
+        if (videoIndex_ && !videoIndex_->root().empty() && videoIndex_->root() == cfg_.globals.pi.videoFolder) {
+            videoIndex_->rescan();
+            ui_.toast("Rescanning " + cfg_.globals.pi.videoFolder);
+        } else if (!cfg_.globals.pi.videoFolder.empty()) {
+            cfg_.globals.pi.useVideoFolder = true;
+            cfg_.globals.pi.useLocalFolder = false;
+            loadSequence();  // starts the scan
+            return;
+        }
+    }
     if (a.reloadSequence) {
         loadSequence();
         return;
@@ -628,17 +801,17 @@ bool App::updateRandomMode(float dt, bool loading) {
     constexpr float kFade = 0.6f;
     const auto& pi = cfg_.globals.pi;
     if (randomPhase_ == RandomPhase::None) {
-        if (pi.randomMode && !loading && readySince_ >= 0 && time_ - readySince_ >= pi.randomInterval)
-            randomPhase_ = RandomPhase::Out;
+        if (pi.randomMode && !loading && readySince_ >= 0 && time_ - readySince_ >= pi.randomInterval) {
+            randomNext_ = pickRandomNext();
+            if (randomNext_.empty()) readySince_ = time_ - static_cast<float>(pi.randomInterval) + 5.0f;  // retry in 5 s
+            else randomPhase_ = RandomPhase::Out;
+        }
         return false;
     }
     if (randomPhase_ == RandomPhase::Out) {
         randomFade_ = std::min(1.0f, randomFade_ + dt / kFade);
         if (randomFade_ < 1.0f) return false;
-        std::vector<std::string> others;
-        for (const auto& n : Config::modeNames())
-            if (n != cfg_.activeMode) others.push_back(n);
-        const std::string next = others[std::uniform_int_distribution<size_t>(0, others.size() - 1)(rng())];
+        const std::string next = randomNext_;
         std::printf("[app] random: %s -> %s\n", cfg_.activeMode.c_str(), next.c_str());
         switchMode(next);
         randomPhase_ = RandomPhase::In;
@@ -649,6 +822,26 @@ bool App::updateRandomMode(float dt, bool loading) {
         if (randomFade_ <= 0.0f) randomPhase_ = RandomPhase::None;
     }
     return false;
+}
+
+// A random other mode. With a video folder, only modes whose images are already in the frame reserve
+// (or nearly the whole reserve, for a mode that needs more than it holds) qualify; "" = none yet.
+std::string App::pickRandomNext() {
+    std::vector<std::string> others;
+    const std::string current = cfg_.activeMode;
+    for (const auto& n : Config::modeNames()) {
+        if (n == current) continue;
+        if (videoActive_) {
+            cfg_.activeMode = n;  // texturesNeeded() reads the active mode's settings
+            const size_t needed = modes_.at(n)->texturesNeeded();
+            cfg_.activeMode = current;
+            const size_t want = std::min(needed, streamer_->maxBuffer() * 9 / 10);
+            if (streamer_->ready() < want) continue;
+        }
+        others.push_back(n);
+    }
+    if (others.empty()) return {};
+    return others[std::uniform_int_distribution<size_t>(0, others.size() - 1)(rng())];
 }
 
 float App::effectiveRenderScale() const {
@@ -718,6 +911,7 @@ void App::frame() {
     if (rotation != cfg_.globals.pi.rotation) return;  // changed via the settings panel: next frame
 
     loader_->poll();
+    updateVideo();
     const ModeSettings& m = cfg_.cur();
     const auto& pi = cfg_.globals.pi;
     streamer_->update(static_cast<size_t>(pi.uploadBytesPerFrame), m.maxUploadsPerFrame);
@@ -779,16 +973,21 @@ void App::frame() {
     if (needUi && opts_.saver != SaverMode::Preview) {
         ui_.beginFrame(logicalW_, logicalH_);
         if (loading) {
+            std::string title = "Loading...";
             std::string sub;
-            if (sourceSpec_.empty() && customFiles_.empty() && !pi.useLocalFolder)
+            if (sourceSpec_.empty() && customFiles_.empty() && !pi.useLocalFolder && !videoActive_)
                 sub = caps::kDesktop ? "No image source set: open the screensaver settings and enter one"
                                      : "No image source set (--source)";
-            else if (streamer_->sequenceSize() == 0) sub = "No images found. " + streamer_->lastError();
+            else if (videoActive_ && streamer_->sequenceSize() == 0) {
+                sub = videoStatus(true);
+                if (sub.rfind("Scanning", 0) == 0) title = "Scanning video folder...";
+                else if (sub.find("not found") == std::string::npos) sub = "No usable videos in " + pi.videoFolder;
+            } else if (streamer_->sequenceSize() == 0) sub = "No images found. " + streamer_->lastError();
             else if (mode_->busy()) sub = "Building maze...";
             else
                 sub = std::to_string(std::min(streamer_->ready(), streamer_->preloadTarget())) + " / " +
                       std::to_string(streamer_->preloadTarget());
-            ui_.loadingOverlay("Loading...", sub);
+            ui_.loadingOverlay(title, sub);
         }
         if (showStats) {
             StatsInfo info;
@@ -803,8 +1002,21 @@ void App::frame() {
             info.temperatureC = thermal_->temperatureC();
             info.throttled = thermal_->throttled();
             info.autoQualityLevel = autoQ_.level();
-            info.source = sourceSpec_.empty() ? "(none)" : source_->describe();
-            info.offline = source_->isOffline();
+            info.source = videoActive_ ? streamer_->source()->describe()
+                          : sourceSpec_.empty() ? "(none)" : source_->describe();
+            info.offline = !videoActive_ && source_->isOffline();
+#if defined(IT_VIDEO)
+            if (videoActive_) {
+                const auto vs = videoSource_->stats();
+                char buf[320];
+                std::snprintf(buf, sizeof(buf),
+                              "video frames %zu from %zu opens (p50 %.0f ms, p95 %.0f ms per open)   from pool %zu   "
+                              "unreadable %zu\nreserve %zu / %zu   reshown %zu (while visible %zu)",
+                              vs.grabs, vs.opens, vs.p50Ms, vs.p95Ms, vs.poolLoads, vs.failures, streamer_->ready(),
+                              streamer_->maxBuffer(), streamer_->reusedCount(), streamer_->reusedVisibleCount());
+                info.videoStats = buf;
+            }
+#endif
             info.modeStatus = mode_->status();
             if (cfg_.globals.pi.randomMode && readySince_ >= 0) {
                 const int left = static_cast<int>(cfg_.globals.pi.randomInterval - (time_ - readySince_));
@@ -824,6 +1036,7 @@ void App::frame() {
         pc.configMode = opts_.saver == SaverMode::Config;
         pc.windowed = opts_.saver == SaverMode::Config || opts_.windowed || !caps::kDesktop;
         pc.hasCustomFiles = !customFiles_.empty();
+        if (caps::kVideo && ui_.settingsVisible) pc.videoStatus = videoStatus(false);
         pc.pacing = caps::kDesktop ? pacer_.description() : std::string();
         const UiActions actions = ui_.settingsPanel(cfg_, gl::maxAnisotropy(), pc);
         ui_.drawToast();

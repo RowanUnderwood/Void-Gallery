@@ -13,5 +13,7 @@ void* createPreviewChild(void* parentHwnd);  // child window filling the control
 bool windowAlive(void* hwnd);
 bool acquireSingleInstance();                // false if another /s instance is already running
 void showError(const std::string& title, const std::string& message);
+// Windows folder picker (modal). Returns the chosen folder (UTF-8), or "" if cancelled / unavailable.
+std::string pickFolder(void* ownerHwnd, const std::string& title, const std::string& startDir);
 
 }  // namespace it::platform

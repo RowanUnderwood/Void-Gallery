@@ -1,12 +1,19 @@
 // Minimal self-contained unit tests (no GL context needed).
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "assets/Decoder.h"
+#include "assets/ImageSource.h"
+#include "assets/VideoFrameUtil.h"
+#include "assets/VideoIndex.h"
 #include "config/Config.h"
 #include "modes/MakeWay.h"
 #include "modes/MazeGen.h"
@@ -167,7 +174,167 @@ static void testMakeWay() {
     CHECK(std::abs(b[2].vel.x) < 1e-3f);
 }
 
+// ---------------------------------------------------------------------------- video folder
+static void testVideoTimeWindow() {
+    VideoGrabOptions o;
+    double s, e;
+    videoTimeWindow(10 * 60, o, s, e);  // <= 15 min: whole video (minus the last second)
+    CHECK(s == 0.0 && std::abs(e - 599.0) < 1e-9);
+    videoTimeWindow(30 * 60, o, s, e);  // <= 40 min: 2 / 4 min
+    CHECK(s == 120.0 && e == 1800.0 - 240.0);
+    videoTimeWindow(120 * 60, o, s, e);  // longer: 4 / 8 min
+    CHECK(s == 240.0 && e == 7200.0 - 480.0);
+    o.customSkip = true;
+    o.skipStartMin = 1.5;
+    o.skipEndMin = 3.0;
+    videoTimeWindow(60 * 60, o, s, e);
+    CHECK(s == 90.0 && e == 3600.0 - 180.0);
+    videoTimeWindow(4 * 60, o, s, e);  // skipping 4.5 of 4 min: middle 80% instead
+    CHECK(std::abs(s - 24.0) < 1e-9 && std::abs(e - 216.0) < 1e-9);
+    o.skipEnds = false;
+    videoTimeWindow(120 * 60, o, s, e);
+    CHECK(s == 0.0 && e == 7199.0);
+    videoTimeWindow(-1, o, s, e);  // unknown length
+    CHECK(s == 0.0 && e == 0.0);
+}
+
+// w x h RGBA (top row first) filled with a picture (noise) inside [x0,x1) x [y0,y1), black outside.
+static std::vector<uint8_t> framed(int w, int h, int x0, int y0, int x1, int y1, std::mt19937& rng) {
+    std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4, 0);
+    std::uniform_int_distribution<int> v(20, 235);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = &px[(static_cast<size_t>(y) * w + x) * 4];
+            if (x >= x0 && x < x1 && y >= y0 && y < y1) p[0] = v(rng), p[1] = v(rng), p[2] = v(rng);
+            p[3] = 255;
+        }
+    return px;
+}
+
+static void testLetterboxAndBlack() {
+    std::mt19937 rng(7);
+    int x0, y0, x1, y1;
+    auto lb = framed(320, 180, 0, 22, 320, 158, rng);  // 2.39:1 film in 16:9
+    CHECK(findLetterbox(lb.data(), 320, 180, x0, y0, x1, y1));
+    CHECK(x0 == 0 && y0 == 22 && x1 == 320 && y1 == 158);
+    auto pb = framed(320, 180, 40, 0, 280, 180, rng);  // 4:3 in 16:9 (pillarbox)
+    CHECK(findLetterbox(pb.data(), 320, 180, x0, y0, x1, y1));
+    CHECK(x0 == 40 && x1 == 280 && y0 == 0 && y1 == 180);
+    // Pillarboxed shot with a dark wall on the left: only the real (equal) bars are cropped.
+    auto wall = framed(320, 180, 110, 0, 280, 180, rng);
+    CHECK(findLetterbox(wall.data(), 320, 180, x0, y0, x1, y1));
+    CHECK(x0 == 40 && x1 == 280);
+    // Dark area on one side only, no bars: no crop.
+    auto side = framed(320, 180, 90, 0, 320, 180, rng);
+    CHECK(!findLetterbox(side.data(), 320, 180, x0, y0, x1, y1));
+    auto full = framed(320, 180, 0, 0, 320, 180, rng);
+    CHECK(!findLetterbox(full.data(), 320, 180, x0, y0, x1, y1));
+    CHECK(!isMostlyBlack(full.data(), 320, 180));
+    auto dark = framed(320, 180, 140, 80, 180, 100, rng);  // small lit object in a dark scene: no crop
+    CHECK(!findLetterbox(dark.data(), 320, 180, x0, y0, x1, y1));
+    CHECK(isMostlyBlack(dark.data(), 320, 180));
+    std::vector<uint8_t> grey(320 * 180 * 4, 128);  // flat title card
+    CHECK(isMostlyBlack(grey.data(), 320, 180));
+}
+
+static void testVideoFileTypes() {
+    CHECK(isVideoFile("C:\\TV\\Show\\S01E01.mkv"));
+    CHECK(isVideoFile("/movies/a.MP4"));
+    CHECK(isVideoFile("clip.webm") && isVideoFile("x.m2ts") && isVideoFile("y.wmv"));
+    CHECK(!isVideoFile("poster.jpg") && !isVideoFile("subs.srt") && !isVideoFile("noext"));
+    CHECK(!isVideoFile("dir.mkv/readme"));
+}
+
+static void testVideoConfigRoundTrip() {
+    Config c;
+    c.apply(json::parse(R"({"version": 2.2, "globals": {"pi": {"useVideoFolder": true, "useLocalFolder": true,
+        "videoFolder": "Z:/TV", "videoSkipMode": "bogus", "videoSkipStartMin": 99, "videoMinLengthSec": 30,
+        "videoCropLetterbox": false}}})"));
+    c.clampToPlatform();
+    const auto& pi = c.globals.pi;
+    CHECK(pi.videoFolder == "Z:/TV");
+    CHECK(pi.videoSkipMode == "auto");
+    CHECK(pi.videoSkipStartMin == 30.0);
+    CHECK(pi.videoMinLengthSec == 30.0);
+    CHECK(!pi.videoCropLetterbox);
+    CHECK(pi.useVideoFolder == caps::kVideo);   // only builds with ffmpeg can use it
+    if (caps::kVideo) CHECK(!pi.useLocalFolder);  // one local source at a time
+    const json out = c.toJson();
+    CHECK(out["globals"]["pi"]["videoFolder"] == "Z:/TV");
+    Config c2;
+    c2.apply(out);
+    CHECK(c2.globals.pi.videoMinLengthSec == 30.0 && !c2.globals.pi.videoCropLetterbox);
+}
+
+static void testVideoIndex() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("it_video_test_" + std::to_string(std::random_device{}()));
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p) << "x";
+    };
+    touch(root / "a.mkv");
+    touch(root / "Show" / "S01" / "e1.MP4");
+    touch(root / "Show" / "S01" / "e1.srt");
+    touch(root / "Show" / "._e1.mp4");  // macOS resource fork
+    touch(root / ".hidden" / "x.mkv");
+    touch(root / "$RECYCLE.BIN" / "y.avi");
+    touch(root / "Movies" / "b.avi");
+    const std::string r = fromPath(root);
+
+    VideoIndex::ScanState st;
+    std::vector<VideoIndex::Entry> found;
+    std::string err;
+    CHECK(VideoIndex::walk(r, st, found, &err));
+    CHECK(err.empty());
+    CHECK(found.size() == 3);
+    CHECK(st.found == 3);
+    std::vector<VideoIndex::Entry> none;
+    VideoIndex::walk(r + "/missing", st, none, &err);
+    CHECK(none.empty() && !err.empty());
+
+    // Background scan, facts learned while grabbing, saved list on the next start.
+    const std::string save = fromPath(root / "index.json");
+    auto waitFor = [](auto pred) {
+        for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    {
+        VideoIndex idx(save);
+        idx.setRoot(r);
+        CHECK(waitFor([&] { return !idx.progress(60).scanning && idx.progress(60).haveList; }));
+        CHECK(idx.usable(60).size() == 3);
+        const std::string a = fromPath(root / "a.mkv");
+        idx.report(a, 30.0, false);  // 30 s long: too short for a 60 s minimum
+        CHECK(idx.usable(60).size() == 2);
+        CHECK(idx.usable(10).size() == 3);
+        CHECK(!idx.isUsable(a, 60) && idx.isUsable(a, 10));
+        const std::string b = fromPath(root / "Movies" / "b.avi");
+        idx.report(b, -1, true);
+        idx.report(b, -1, true);  // unreadable twice: skipped
+        CHECK(idx.usable(10).size() == 2);
+        std::mt19937 rng(1);
+        for (int i = 0; i < 20; ++i) CHECK(idx.randomUsable(60, rng) == fromPath(root / "Show" / "S01" / "e1.MP4"));
+        idx.saveIfDirty(1e9);
+    }
+    {
+        VideoIndex idx(save);
+        idx.setRoot(r);  // saved list is published immediately, before the rescan finishes
+        CHECK(idx.progress(60).haveList);
+        CHECK(idx.usable(60).size() == 1);
+        CHECK(waitFor([&] { return !idx.progress(60).scanning; }));
+        CHECK(idx.usable(60).size() == 1);  // unchanged files keep what was learned
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 int main() {
+    testVideoTimeWindow();
+    testLetterboxAndBlack();
+    testVideoFileTypes();
+    testVideoConfigRoundTrip();
+    testVideoIndex();
     testMakeWay();
     testMazeConnected();
     testLineOfSight();

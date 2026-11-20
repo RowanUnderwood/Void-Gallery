@@ -40,8 +40,32 @@ if(IT_WINDOWS)
   target_compile_definitions(it_platform INTERFACE IT_DESKTOP_GL IT_WINDOWS UNICODE _UNICODE NOMINMAX)
   target_include_directories(it_platform INTERFACE ${WEBP_INCLUDE})
   target_link_libraries(it_platform INTERFACE
-    glad SDL2::SDL2-static ${WEBP_STATIC} ${SHARPYUV_STATIC} winhttp opengl32 dwmapi Threads::Threads)
+    glad SDL2::SDL2-static ${WEBP_STATIC} ${SHARPYUV_STATIC} winhttp opengl32 dwmapi ole32 uuid shell32
+    Threads::Threads)
   set(IMGUI_GL_DEFS "")
+
+  # Video-folder image source: a static, decode-only LGPL FFmpeg built by
+  # tools/windows/build-ffmpeg.sh. Without it the build still works, just without that source.
+  option(IT_VIDEO "Video-folder image source (needs IT_FFMPEG_DIR)" ON)
+  set(IT_FFMPEG_DIR "H:/imagetunnel-deps/ffmpeg" CACHE PATH "Prefix of the static FFmpeg build")
+  if(IT_VIDEO)
+    set(_ff "")
+    foreach(lib avformat avcodec swscale avutil)
+      find_library(FF_${lib} NAMES lib${lib}.a PATHS ${IT_FFMPEG_DIR}/lib NO_DEFAULT_PATH)
+      list(APPEND _ff ${FF_${lib}})
+    endforeach()
+    find_library(DAV1D_STATIC NAMES libdav1d.a)
+    find_library(ZLIB_STATIC NAMES libz.a)
+    if(FF_avformat AND FF_avcodec AND FF_swscale AND FF_avutil AND DAV1D_STATIC AND ZLIB_STATIC)
+      target_include_directories(it_platform INTERFACE ${IT_FFMPEG_DIR}/include)
+      target_compile_definitions(it_platform INTERFACE IT_VIDEO)
+      target_link_libraries(it_platform INTERFACE ${_ff} ${DAV1D_STATIC} ${ZLIB_STATIC} bcrypt user32 atomic)
+      message(STATUS "Video folder source: ON (FFmpeg in ${IT_FFMPEG_DIR})")
+    else()
+      set(IT_VIDEO OFF)
+      message(STATUS "Video folder source: OFF (no static FFmpeg in ${IT_FFMPEG_DIR}; run tools/windows/build-ffmpeg.sh)")
+    endif()
+  endif()
 else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
@@ -119,6 +143,8 @@ add_library(itcore STATIC
   src/assets/Decoder.cpp
   src/assets/AsyncLoader.cpp
   src/assets/TextureStreamer.cpp
+  src/assets/VideoFrameUtil.cpp
+  src/assets/VideoIndex.cpp
   src/render/Gl.cpp
   src/render/Primitives.cpp
   src/render/Renderer.cpp
@@ -138,6 +164,9 @@ add_library(itcore STATIC
   src/util/Thermal.cpp
   src/platform/Platform.cpp
   src/App.cpp)
+if(IT_VIDEO)
+  target_sources(itcore PRIVATE src/assets/VideoFrameGrabber.cpp src/assets/VideoSource.cpp)
+endif()
 target_include_directories(itcore PUBLIC src)
 target_compile_definitions(itcore PUBLIC GLM_FORCE_RADIANS GLM_ENABLE_EXPERIMENTAL)
 target_link_libraries(itcore PUBLIC imgui stb glm::glm nlohmann_json::nlohmann_json Jolt it_platform)

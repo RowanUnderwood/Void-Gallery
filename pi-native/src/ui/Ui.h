@@ -32,6 +32,10 @@ struct UiActions {
     bool saveAndClose = false;     // screensaver settings window: Save & Close
     bool closeNoSave = false;
     bool presetChanged = false;    // quality preset picked
+    bool browseLocalFolder = false;   // folder picker for the image folder
+    bool browseVideoFolder = false;   // folder picker for the video folder
+    bool rescanVideos = false;
+    bool videoOptionsChanged = false; // skip / clean-up options (apply live, no reload)
 };
 
 // What the settings panel needs to know about the running program.
@@ -40,6 +44,7 @@ struct PanelContext {
     bool windowed = false;
     bool hasCustomFiles = false;
     std::string pacing;            // frame pacing description
+    std::string videoStatus;       // video folder: scan progress / video count
 };
 
 struct StatsInfo {
@@ -59,6 +64,7 @@ struct StatsInfo {
     std::string modeStatus;
     std::string lastImage;
     std::string lastError;
+    std::string videoStats;  // video folder: grab times and failures
     int renderW = 0, renderH = 0;
 };
 

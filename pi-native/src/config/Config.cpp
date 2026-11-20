@@ -59,6 +59,15 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "qualityPreset", p.qualityPreset);
     readField(j, "source", p.source);
     readField(j, "useLocalFolder", p.useLocalFolder);
+    readField(j, "useVideoFolder", p.useVideoFolder);
+    readField(j, "videoFolder", p.videoFolder);
+    readField(j, "videoSkipEnds", p.videoSkipEnds);
+    readField(j, "videoSkipMode", p.videoSkipMode);
+    readField(j, "videoSkipStartMin", p.videoSkipStartMin);
+    readField(j, "videoSkipEndMin", p.videoSkipEndMin);
+    readField(j, "videoMinLengthSec", p.videoMinLengthSec);
+    readField(j, "videoRejectBlack", p.videoRejectBlack);
+    readField(j, "videoCropLetterbox", p.videoCropLetterbox);
 }
 
 void writePi(json& j, const PiSettings& p) {
@@ -81,6 +90,15 @@ void writePi(json& j, const PiSettings& p) {
     j["qualityPreset"] = p.qualityPreset;
     j["source"] = p.source;
     j["useLocalFolder"] = p.useLocalFolder;
+    j["useVideoFolder"] = p.useVideoFolder;
+    j["videoFolder"] = p.videoFolder;
+    j["videoSkipEnds"] = p.videoSkipEnds;
+    j["videoSkipMode"] = p.videoSkipMode;
+    j["videoSkipStartMin"] = p.videoSkipStartMin;
+    j["videoSkipEndMin"] = p.videoSkipEndMin;
+    j["videoMinLengthSec"] = p.videoMinLengthSec;
+    j["videoRejectBlack"] = p.videoRejectBlack;
+    j["videoCropLetterbox"] = p.videoCropLetterbox;
 }
 
 int clampOdd(int v, int lo, int hi) {
@@ -308,6 +326,12 @@ void Config::clampToPlatform() {
         pi.roughnessMaps = false;
         // useStereo is left as-is (the web viewer's setting); the Pi renderer simply ignores it.
     }
+    if (pi.videoSkipMode != "auto" && pi.videoSkipMode != "custom") pi.videoSkipMode = "auto";
+    pi.videoSkipStartMin = std::clamp(pi.videoSkipStartMin, 0.0, 30.0);
+    pi.videoSkipEndMin = std::clamp(pi.videoSkipEndMin, 0.0, 30.0);
+    pi.videoMinLengthSec = std::clamp(pi.videoMinLengthSec, 0.0, 600.0);
+    if (!caps::kVideo) pi.useVideoFolder = false;  // kept in the file, but this build can't decode video
+    if (pi.useVideoFolder) pi.useLocalFolder = false;
     if (globals.quality != "full" && globals.quality != "half" && globals.quality != "quarter")
         globals.quality = "quarter";
     globals.serverStart = std::max(1, globals.serverStart);

@@ -52,7 +52,10 @@ void AsyncLoader::workerMain() {
         }
         Result r{false, {}, {}, std::move(job.done)};
         std::vector<uint8_t> bytes;
-        if (job.src->fetch(job.path, bytes, &r.error)) {
+        if (job.src->decodesDirectly()) {
+            r.ok = job.src->decodeDirect(job.path, job.maxEdge, r.img, r.error);
+            if (!r.ok) r.error = job.path + ": " + r.error;
+        } else if (job.src->fetch(job.path, bytes, &r.error)) {
             r.ok = decodeImage(bytes.data(), bytes.size(), job.maxEdge, r.img, &r.error);
             if (!r.ok) r.error = job.path + ": " + r.error;
         }

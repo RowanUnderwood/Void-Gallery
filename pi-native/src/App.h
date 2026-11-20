@@ -24,6 +24,9 @@
 namespace it {
 
 class MazeMode;
+class VideoIndex;
+class VideoSource;
+struct VideoGrabOptions;
 
 // Windows screensaver protocol: /s run, /c configure, /p <hwnd> preview. None = normal program.
 enum class SaverMode { None, Run, Config, Preview };
@@ -77,9 +80,19 @@ private:
     void frame();
     void renderScene(bool stereo);
 
+    // Video folder (IT_VIDEO builds; the functions are no-ops elsewhere).
+    bool startVideoSequence();      // true if the video folder is now the image source
+    void updateVideo();             // per frame: pick up a finished scan, save learned facts
+    void applyVideoOptions();
+    std::string videoStatus(bool forOverlay) const;
+    void browseFolder(bool video);
+
     float effectiveRenderScale() const;
     bool updateRandomMode(float dt, bool loading);
     int effectiveTextureEdge(int preferred) const;
+    int videoTextureEdge() const;
+    size_t videoReserveFrames() const;
+    std::string pickRandomNext();  // random mode: the next mode, or "" to wait for more video frames
 
     AppOptions opts_;
     std::string overridePath_;
@@ -99,6 +112,10 @@ private:
     std::unordered_map<std::string, std::string> manifest_;
     std::vector<std::string> customFiles_;   // drag & dropped images (desktop)
     std::vector<std::string> dropPending_;
+    std::shared_ptr<VideoIndex> videoIndex_;
+    std::shared_ptr<VideoSource> videoSource_;
+    bool videoActive_ = false;         // the video folder is the current image source
+    uint64_t videoGen_ = 0;            // index generation the streamer's list was built from
 
     std::unique_ptr<AsyncLoader> loader_;
     std::unique_ptr<TextureStreamer> streamer_;
@@ -133,6 +150,7 @@ private:
     glm::vec2 cursor_{0.0f};           // mouse position in logical (rotated) pixels
     enum class RandomPhase { None, Out, In };
     RandomPhase randomPhase_ = RandomPhase::None;
+    std::string randomNext_;
     float randomFade_ = 0.0f;
     bool glDebug_ = false;  // IT_GL_DEBUG=1: report glGetError() every frame
 };

@@ -13,6 +13,18 @@
 #include "App.h"
 #include "assets/HttpClient.h"
 
+#if defined(IT_VIDEO)
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+
+#include "assets/ImageSource.h"
+#include "assets/VideoFrameGrabber.h"
+#include "assets/VideoIndex.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+#endif
+
 #if defined(IT_WINDOWS)
 #include <windows.h>
 #include <shellapi.h>
@@ -38,6 +50,10 @@ void usage() {
         "  --bench MODE         run MODE (floating|tunnel|grid|maze) and report frame times\n"
         "  --seconds N          benchmark duration (default 120)\n"
         "  --csv PATH           write per-frame benchmark CSV\n"
+#if defined(IT_VIDEO)
+        "  --grab-test DIR N [K]  open N random videos under DIR, grab K frames from each (default 1),\n"
+        "                       save them as PNG in ./grab-test/ and print timings, then exit\n"
+#endif
         "Windows screensaver arguments: /s (run), /c (settings), /p <hwnd> (preview); none = settings.\n"
         "Keys: H settings, P performance overlay, R reload server config, F11 fullscreen, Esc quit,\n"
         "      Ctrl+Q quit (Pi: stay stopped)\n");
@@ -53,6 +69,61 @@ bool parseSaverArg(const std::string& a, char& letter, std::string& rest) {
     rest = a.size() > 3 ? a.substr(3) : std::string();
     return true;
 }
+
+#if defined(IT_VIDEO)
+// Video-folder smoke test: scan, grab N frames (one random video each), save them, print timings.
+int grabTest(const std::string& dir, int n, int perOpen) {
+    it::VideoIndex::ScanState st;
+    std::vector<it::VideoIndex::Entry> videos;
+    std::string err;
+    const auto s0 = std::chrono::steady_clock::now();
+    it::VideoIndex::walk(dir, st, videos, &err);
+    const double scanS = std::chrono::duration<double>(std::chrono::steady_clock::now() - s0).count();
+    if (!err.empty() || videos.empty()) {
+        std::fprintf(stderr, "%s\n", err.empty() ? "no videos found" : err.c_str());
+        return 1;
+    }
+    std::printf("scan: %zu videos in %zu folders, %.2f s\n", videos.size(), st.folders.load(), scanS);
+    std::filesystem::create_directories("grab-test");
+    std::mt19937 rng(std::random_device{}());
+    it::VideoGrabOptions opts;
+    std::vector<double> times;
+    int failed = 0;
+    int saved = 0;
+    double totalMs = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const auto& v = videos[std::uniform_int_distribution<size_t>(0, videos.size() - 1)(rng)];
+        std::vector<it::DecodedImage> imgs;
+        std::vector<double> at;
+        it::VideoMeta meta;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = it::grabRandomFrames(v.path, opts, rng, 1280, perOpen, imgs, at, meta, err);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        totalMs += ms;
+        if (!ok) {
+            ++failed;
+            std::printf("FAIL %7.1f ms  %s: %s\n", ms, v.path.c_str(), err.c_str());
+            continue;
+        }
+        times.push_back(ms / static_cast<double>(imgs.size()));  // per frame
+        for (size_t k = 0; k < imgs.size(); ++k) {
+            const it::DecodedImage& img = imgs[k];
+            const std::string out = "grab-test/" + std::to_string(++saved) + ".png";
+            stbi_flip_vertically_on_write(1);  // the image is bottom-row-first (GL order)
+            stbi_write_png(out.c_str(), img.width, img.height, 4, img.rgba.data(), img.width * 4);
+        }
+        std::printf("%7.1f ms  %zu frame(s) %4dx%-4d tries %d  t=%7.1f/%7.1f s  %s\n", ms, imgs.size(),
+                    imgs[0].width, imgs[0].height, meta.tries, at[0], meta.duration, v.path.c_str());
+    }
+    if (!times.empty()) {
+        std::sort(times.begin(), times.end());
+        std::printf("opens %zu, frames %d, failed %d, per frame: p50 %.1f ms, p95 %.1f ms; %.1f frames/s on one thread\n",
+                    times.size(), saved, failed, times[times.size() / 2],
+                    times[std::min(times.size() - 1, times.size() * 95 / 100)], saved * 1000.0 / totalMs);
+    }
+    return 0;
+}
+#endif
 
 int realMain(int argc, char** argv) {
     it::AppOptions o;
@@ -87,6 +158,16 @@ int realMain(int argc, char** argv) {
         else if (a == "--bench") o.benchMode = next("--bench");
         else if (a == "--seconds") o.benchSeconds = static_cast<float>(std::atof(next("--seconds").c_str()));
         else if (a == "--csv") o.benchCsv = next("--csv");
+#if defined(IT_VIDEO)
+        else if (a == "--grab-test") {
+            const std::string dir = next("--grab-test");
+            const int n = std::max(1, std::atoi(next("--grab-test").c_str()));
+            const int perOpen = (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0])))
+                                    ? std::max(1, std::atoi(argv[++i]))
+                                    : 1;
+            return grabTest(dir, n, perOpen);
+        }
+#endif
         else if (a == "--help" || a == "-h") {
             usage();
             return 0;

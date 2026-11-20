@@ -409,7 +409,18 @@ void MazeMode::updateNav(float dt) {
 
 // ----------------------------------------------------------------------------- lighting
 glm::vec3 MazeMode::spotPosition(const Painting& p) const {
-    return p.pos + p.normal * 2.0f + glm::vec3(0, static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight), 0);
+    // The frame sticks 0.4 out of the wall, so the light above it throws a shadow down the wall below
+    // the frame. Its length depends on the light's height over the frame's bottom edge, which hardly
+    // changes with the picture, so short (landscape, e.g. video) pictures got a shadow almost half their
+    // height. index.html always used 2 units out from the wall, which gives portrait images a shadow of
+    // about a quarter of their height; the light moves further out just enough to keep that proportion.
+    constexpr float kFrameOut = 0.4f;      // frame depth 0.8, half in the wall
+    constexpr float kFrameBorder = 0.55f;  // frame is 1.1 wider / taller than the picture
+    constexpr float kShadowFraction = 0.25f;
+    const float height = static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight);
+    const float above = height + p.h * 0.5f + kFrameBorder;  // light over the frame's bottom edge
+    const float out = std::clamp(kFrameOut + kFrameOut * above / (kShadowFraction * p.h), 2.0f, 4.0f);
+    return p.pos + p.normal * out + glm::vec3(0, height, 0);
 }
 
 glm::vec3 MazeMode::exitPosition() const { return cellToWorld(exitRow_, exitCol_); }

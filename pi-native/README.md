@@ -14,6 +14,7 @@ One codebase, two platforms:
 | Frame cap | 30 / 60 (vsync) | 30 / 60 / 120 (vsync) or unlocked (VRR) |
 | Limits | cut down for the Pi (see the plan, section 3) | the web version's full ranges, and more |
 | 3D SBS, roughness maps, "flip" maze transition, shadows on every spotlight, drag & drop images | no | yes |
+| [Video folder](#video-folder): random stills from your own videos | no | yes |
 
 See [Windows screensaver](#windows-screensaver) below for the Windows build.
 
@@ -57,15 +58,21 @@ SDL_VIDEODRIVER=kmsdrm ./build/imagetunnel --source http://192.168.1.10/
 ### Build (MSYS2 UCRT64)
 
 ```bash
-pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf}
-cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf,nasm,dav1d,zlib} make diffutils
+tools/windows/build-ffmpeg.sh                      # once: static FFmpeg for the video folder (see below)
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DIT_FFMPEG_DIR=/h/imagetunnel-deps/ffmpeg
 cmake --build build-win
 build-win/imagetunnel_tests.exe
 ```
 
+`build-ffmpeg.sh` needs git (it clones FFmpeg 7.1.1); MSYS2 has none, so if it's missing, clone
+`https://github.com/FFmpeg/FFmpeg.git` at tag `n7.1.1` to `<prefix>/../src/FFmpeg-n7.1.1` first, with
+`core.autocrlf=false` (CRLF line endings break FFmpeg's `configure`). Without FFmpeg the build still works, just
+without the video folder: CMake prints `Video folder source: OFF`.
+
 This produces:
-- **`ImageTunnel.scr`:** the screensaver, about 9 MB. It is fully static (SDL2, libwebp and the C++ runtime are
-  linked in) and needs only DLLs that ship with Windows 10/11.
+- **`ImageTunnel.scr`:** the screensaver, about 23 MB (17 MB stripped), most of it FFmpeg. It is fully static
+  (SDL2, libwebp, FFmpeg and the C++ runtime are linked in) and needs only DLLs that ship with Windows 10/11.
 - **`imagetunnel.exe`:** the same program built for the console, for `--bench` runs and logs.
 
 ### Install
@@ -126,6 +133,66 @@ The **Frame Cap** options are 30, 60 (the default), 120 or Unlocked.
 - **"flip" maze transition:** the web version's CSS `rotateY(90deg)` squeeze.
 - **Full limits:** 50 tunnel rows, a 20×20 grid, 500 floating images, a 41×41 maze, 200 paintings, 20 lights, 16× anisotropy, MSAA 8×,
   render scale up to 2×.
+
+### Video folder
+
+**Server / Local Images → Use local video folder** shows random stills from your own videos. You pick a
+root folder (**Browse…**), every video under it is found (all subfolders), and each time a mode needs a new
+image a frame is grabbed from a random point in a random video. Frames are thrown away again as images
+scroll out, so nothing is written to disk except the list of videos.
+
+- **Formats:** MP4/M4V, MKV, AVI, MOV, WMV, FLV, WebM, MPEG/VOB, TS/M2TS, OGV, with H.264, HEVC
+  (8 and 10 bit), VP8/VP9, AV1, MPEG-1/2/4 (incl. DivX/XviD), WMV 1–3/VC-1, ProRes, MJPEG, Theora and
+  Sorenson/VP6 Flash video. Files that can't be read are skipped (after two failures) and counted as unreadable.
+  HDR video is not tone-mapped, so it looks washed out.
+- **Avoid intros & credits** (on by default) only picks frames from the middle of each video.
+  - **auto:** up to 15 min, the whole video; up to 40 min, it skips the first 2 and last 4 minutes; longer,
+    the first 4 and last 8.
+  - **custom:** you set the minutes to skip at the start and end.
+  - If skipping would leave almost nothing, the middle 80% is used instead.
+- **Skip Videos Shorter Than** (60 s by default) leaves out samples, trailers and short clips.
+- **Reject black frames:** a frame that is (almost) black or one flat colour, such as a fade, a scene cut or a
+  title card, is retried at another time, up to 4 times.
+- **Crop letterbox bars:** black bars above/below or beside the picture are cut off. Only bars of equal
+  size on both sides count, so a dark wall on one side of a shot is never cropped.
+- **Non-square pixels and rotation:** anamorphic DVDs and rotated phone videos are shown at their real shape.
+
+**Scanning.** The first scan of a big library takes a while (71,000 videos in 26,000 folders on a network
+share: about 3 minutes; 8 folders are listed at once). Images start appearing after a second anyway, using
+the videos found so far. The list is saved to `%LOCALAPPDATA%\ImageTunnel\cache\videoindex.json`, so later
+starts use it immediately and rescan in the background. A finished rescan swaps in the new list without
+resetting what's on screen. **Rescan video folder** forces a rescan. The list also remembers each video's
+length and whether it could be read, so short or broken files are skipped without being opened again.
+
+**Speed and duplicates.** Random reads on the disks are the limit (on a network share, opening a video is
+the slow part), so several things keep the same picture from showing up twice:
+- **3 frames per opened video,** from different thirds of it. That's about 3× the frames per second of one
+  frame per open. The extra frames are handed out later in random order, so frames of one video don't sit
+  side by side.
+- **Frame reserve:** frames are grabbed ahead into a reserve of 48–300 (40% of *Texture Budget*, at most
+  1280 px wide each) whatever the mode needs right now. Quiet modes (maze, floating) stock up for hungry
+  ones (grid). Mode switches keep the reserve. A mode with very many pictures (a big grid) gets smaller
+  frames, so everything still fits the *Texture Budget*.
+- **Random mode** starts in the maze and only switches to a mode the reserve can already fill. If none
+  qualifies, it waits 5 s and checks again.
+- **Warm start:** about once a second a delivered frame is also saved to a pool of 300 small WebP files
+  (`%LOCALAPPDATA%\ImageTunnel\cache\videoframes\`, one folder per video folder, about 30–40 MB). Each start
+  shows those first, so a screensaver that has just kicked in has hundreds of different pictures within
+  seconds, even while the disks spin up.
+- **If the supply still runs dry,** a frame shown earlier that is no longer on screen is used again. A frame
+  still on screen is not shown a second time; the tile or painting waits for a new one instead. The exception
+  is a mode that needs more pictures than the reserve can ever hold (a grid of thousands of tiles): there a
+  visible frame is reused rather than leaving black gaps.
+
+The stats overlay (`P`) shows frames and opens, time per open, frames loaded from the pool, unreadable
+files, the reserve, and how many frames were shown again (and how many of those while still visible).
+
+`imagetunnel.exe --grab-test <folder> <N> [K]` opens N random videos, grabs K frames from each (default 1),
+saves them as PNG in `./grab-test/` and prints the time each took, which is useful for checking a library.
+
+The video folder needs the static FFmpeg built by `tools/windows/build-ffmpeg.sh`: FFmpeg 7.1.1, decoders and
+demuxers only, LGPL 2.1 or later (no GPL parts), with dav1d (BSD) for AV1 and zlib. This project's full source is
+public, so the static link meets the LGPL's relinking terms. FFmpeg's source is at https://ffmpeg.org.
 
 ### Floating mode collisions
 
@@ -282,12 +349,15 @@ Frame times measured this way say nothing about the Pi. Use `tools/bench.sh` on 
 
 ```
 src/config     Config model, v2.2 JSON load/save, Pi clamps
-src/assets     ImageSource (HTTP + cache / files), decoder (libwebp, stb), worker pool, TextureStreamer
+src/assets     ImageSource (HTTP + cache / files), decoder (libwebp, stb), worker pool, TextureStreamer,
+               video folder (VideoIndex scan, VideoFrameGrabber via FFmpeg, VideoSource)
 src/render     GL helpers, primitives, shaders, scaled/MSAA scene target
 src/modes      Floating, Tunnel (+UV math), Grid, Maze (+generator / line of sight), CardBatch, MovingLights
 src/ui         Dear ImGui settings / stats / loading overlays
 src/util       Frame statistics, benchmark recorder, auto-quality, thermal monitor
 deploy/        systemd unit + install script
-tools/         bench.sh
-tests/         unit tests (maze connectivity, line of sight vs brute force, tunnel UVs, config round-trip)
+tools/         bench.sh, docker/ (headless test), windows/ (FFmpeg build, screensaver test, screenshots),
+               pi-key-setup/ (password-less deploys)
+tests/         unit tests (maze connectivity, line of sight vs brute force, tunnel UVs, config round-trip,
+               video skip window / letterbox / black frames, video folder scan + saved list)
 ```

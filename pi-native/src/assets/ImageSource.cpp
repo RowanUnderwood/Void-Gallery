@@ -15,7 +15,6 @@ namespace fs = std::filesystem;
 
 namespace it {
 
-namespace {
 // Paths are UTF-8 std::strings everywhere; on Windows they must reach the OS as wide strings.
 fs::path toPath(const std::string& s) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
@@ -24,7 +23,6 @@ std::string fromPath(const fs::path& p) {
     const std::u8string u = p.u8string();
     return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
-}  // namespace
 
 bool readFile(const std::string& path, std::vector<uint8_t>& out) {
     std::ifstream f(toPath(path), std::ios::binary | std::ios::ate);

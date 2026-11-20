@@ -145,7 +145,7 @@ Maze mode needs wall, floor and ceiling textures in `textures/<Name>/<Name>_{Col
 | Graphics | OpenGL ES 3.1 | OpenGL 4.3+ |
 | Runs as | Fullscreen kiosk under systemd | `ImageTunnel.scr` screensaver, plus `imagetunnel.exe` for the console |
 | Frame rate | Locked 30 fps, also on a portrait (rotated) monitor | 30 / 60 / 120 or unlocked |
-| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling |
+| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling, **video folder** (random stills from your own videos) |
 
 ### 🍓 Raspberry Pi 5 kiosk
 
@@ -161,13 +161,15 @@ The script installs the dependencies, then builds, tests and installs the viewer
 Build it with [MSYS2](https://www.msys2.org/) from the **UCRT64** shell:
 
 ```bash
-pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf}
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf,nasm,dav1d,zlib} make diffutils
 cd pi-native
-cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+tools/windows/build-ffmpeg.sh        # once: static, decode-only FFmpeg for the video folder
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DIT_FFMPEG_DIR=/h/imagetunnel-deps/ffmpeg
 cmake --build build-win
 ```
 
-- **Output:** `build-win/ImageTunnel.scr`, a single self-contained file of about 9 MB that needs no extra DLLs on Windows 10/11.
+- **Output:** `build-win/ImageTunnel.scr`, a single self-contained file of about 23 MB (mostly FFmpeg) that needs no extra DLLs on Windows 10/11.
+- **Video folder:** in *Server / Local Images*, **Use local video folder** shows random stills grabbed live from every video under a folder, with options to avoid intros and credits, skip short videos, reject black frames and crop letterbox bars. Without FFmpeg the build still works, just without this option.
 - **Install:** right-click the `.scr` and choose **Install** (or copy it to `C:\Windows\System32`). Then pick **Image Tunnel** under *Settings → Personalization → Lock screen → Screen saver*.
 - **Settings:** the screensaver's **Settings** button opens the live scene with the full settings panel. Set **Image Source** there to your server's URL or a local folder.
 - **Where files go:** settings are saved to `%APPDATA%\ImageTunnel\config.json`. The image cache and the log are in `%LOCALAPPDATA%\ImageTunnel\`.

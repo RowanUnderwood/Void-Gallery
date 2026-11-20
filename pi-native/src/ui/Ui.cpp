@@ -170,6 +170,7 @@ void Ui::statsOverlay(const StatsInfo& s) {
     ImGui::Text("source %s%s", s.source.c_str(), s.offline ? "  [OFFLINE - cache]" : "");
     if (!s.modeStatus.empty()) ImGui::TextUnformatted(s.modeStatus.c_str());
     if (!s.lastImage.empty()) ImGui::Text("last image: %s", s.lastImage.c_str());
+    if (!s.videoStats.empty()) ImGui::TextUnformatted(s.videoStats.c_str());
     if (!s.lastError.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", s.lastError.c_str());
     ImGui::End();
 }
@@ -288,9 +289,49 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
         ImGui::TextDisabled(caps::kDesktop ? "Local folder (or drag & drop images / a folder onto the window)"
                                            : "Local folder (replaces browser upload)");
         ImGui::InputText("Folder path", &pi.localFolder);
-        if (ImGui::Checkbox("Use local folder", &pi.useLocalFolder)) a.reloadSequence = true;
-        if ((pi.useLocalFolder || pc.hasCustomFiles) && ImGui::Button("Clear custom (back to server)")) {
+        if (caps::kDesktop) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Browse...##images")) a.browseLocalFolder = true;
+        }
+        if (ImGui::Checkbox("Use local folder", &pi.useLocalFolder)) {
+            if (pi.useLocalFolder) pi.useVideoFolder = false;
+            a.reloadSequence = true;
+        }
+        if (caps::kVideo) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Local video folder: random stills from every video in it and its subfolders");
+            ImGui::InputText("Video folder", &pi.videoFolder);
+            if (ImGui::IsItemDeactivatedAfterEdit() && pi.useVideoFolder) a.reloadSequence = true;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Browse...##videos")) a.browseVideoFolder = true;
+            if (ImGui::Checkbox("Use local video folder", &pi.useVideoFolder)) {
+                if (pi.useVideoFolder) pi.useLocalFolder = false;
+                a.reloadSequence = true;
+            }
+            bool opts = ImGui::Checkbox("Avoid intros & credits", &pi.videoSkipEnds);
+            if (pi.videoSkipEnds) {
+                opts |= comboStr("Skip Amount", pi.videoSkipMode, {"auto", "custom"});
+                if (pi.videoSkipMode == "custom") {
+                    opts |= sliderD("Skip Start (min)", pi.videoSkipStartMin, 0.0, 30.0, "%.1f");
+                    opts |= sliderD("Skip End (min)", pi.videoSkipEndMin, 0.0, 30.0, "%.1f");
+                } else {
+                    ImGui::TextDisabled("auto: up to 15 min none; up to 40 min first 2 / last 4 min;\n"
+                                        "longer: first 4 / last 8 min");
+                }
+            }
+            opts |= sliderD("Skip Videos Shorter Than (s)", pi.videoMinLengthSec, 0.0, 600.0, "%.0f");
+            opts |= ImGui::Checkbox("Reject black frames", &pi.videoRejectBlack);
+            ImGui::SameLine();
+            opts |= ImGui::Checkbox("Crop letterbox bars", &pi.videoCropLetterbox);
+            a.videoOptionsChanged |= opts;
+            if (ImGui::Button("Rescan video folder")) a.rescanVideos = true;
+            if (!pc.videoStatus.empty()) ImGui::TextWrapped("%s", pc.videoStatus.c_str());
+            ImGui::Separator();
+        }
+        if ((pi.useLocalFolder || pi.useVideoFolder || pc.hasCustomFiles) &&
+            ImGui::Button("Clear custom (back to server)")) {
             pi.useLocalFolder = false;
+            pi.useVideoFolder = false;
             a.clearCustom = true;
             a.reloadSequence = true;
         }
