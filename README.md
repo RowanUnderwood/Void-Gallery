@@ -1,8 +1,8 @@
-# DriftSpace 🌌
+# Void-Gallery 🌌
 
-DriftSpace is an immersive, high-performance WebGL image gallery built with Three.js. It transforms standard image directories into mesmerizing 3D environments, featuring infinite tunnels, floating chaos, and grid-based galleries.
+Void-Gallery is an immersive, high-performance WebGL image gallery built with Three.js. It transforms standard image directories into mesmerizing 3D environments, featuring infinite tunnels, floating chaos, and grid-based galleries.
 
-The project includes a robust Python asset pipeline that optimizes, resizes, and sequences large image collections for web delivery.
+The project includes a robust Python asset pipeline that optimizes, resizes, and sequences large image collections for web delivery. It also has a native C++ viewer that runs as a Raspberry Pi 5 kiosk and as a Windows screensaver (see [Native Viewers](#-native-viewers-raspberry-pi-5--windows)).
 
 ---
 
@@ -136,9 +136,43 @@ Maze mode needs wall, floor and ceiling textures in `textures/<Name>/<Name>_{Col
 
 ---
 
-## 🍓 Native Raspberry Pi 5 Viewer
+## 🖥️ Native Viewers (Raspberry Pi 5 + Windows)
 
-`pi-native/` is a C++20 / SDL2 / OpenGL ES 3.1 port of all four modes, plus a fifth "random" mode, for the Raspberry Pi 5. It runs as a fullscreen kiosk and holds a locked 30 fps, including on a portrait (rotated) monitor. It reads the same image folders and config files, over HTTP from this site or from a local copy. See [`pi-native/README.md`](pi-native/README.md) and [`PI_NATIVE_PLAN.md`](PI_NATIVE_PLAN.md).
+`pi-native/` is a C++20 / SDL2 port of all four modes, plus a fifth "random" mode that switches between them on a timer. The same code builds for two platforms. Both read the same image folders and config files as the web version, either over HTTP from this site or from a local copy of it.
+
+| | Raspberry Pi 5 | Windows |
+|---|---|---|
+| Graphics | OpenGL ES 3.1 | OpenGL 4.3+ |
+| Runs as | Fullscreen kiosk under systemd | `ImageTunnel.scr` screensaver, plus `imagetunnel.exe` for the console |
+| Frame rate | Locked 30 fps, also on a portrait (rotated) monitor | 30 / 60 / 120 or unlocked |
+| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling |
+
+### 🍓 Raspberry Pi 5 kiosk
+
+```bash
+cd pi-native
+./deploy/install.sh http://<your-server>/ --kiosk
+```
+
+The script installs the dependencies, then builds, tests and installs the viewer to `/opt/imagetunnel`. It also sets up a systemd service.
+
+### 🪟 Windows screensaver
+
+Build it with [MSYS2](https://www.msys2.org/) from the **UCRT64** shell:
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf}
+cd pi-native
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win
+```
+
+- **Output:** `build-win/ImageTunnel.scr`, a single self-contained file of about 9 MB that needs no extra DLLs on Windows 10/11.
+- **Install:** right-click the `.scr` and choose **Install** (or copy it to `C:\Windows\System32`). Then pick **Image Tunnel** under *Settings → Personalization → Lock screen → Screen saver*.
+- **Settings:** the screensaver's **Settings** button opens the live scene with the full settings panel. Set **Image Source** there to your server's URL or a local folder.
+- **Where files go:** settings are saved to `%APPDATA%\ImageTunnel\config.json`. The image cache and the log are in `%LOCALAPPDATA%\ImageTunnel\`.
+
+See [`pi-native/README.md`](pi-native/README.md) for the full build, configuration and benchmarking details, and [`PI_NATIVE_PLAN.md`](PI_NATIVE_PLAN.md) for the original design.
 
 ---
 
