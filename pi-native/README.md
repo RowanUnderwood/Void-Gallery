@@ -87,6 +87,9 @@ has no console, it writes its log to `%LOCALAPPDATA%\ImageTunnel\imagetunnel.log
 
 Launching the `.scr` from a script goes through ShellExecute, which Windows rewrites to `"%1" /S` for `.scr` files, so the
 script's own arguments are dropped. Use `CreateProcess`, or run `imagetunnel.exe`, when testing `/c` and `/p`.
+`tools/windows/saver-test.ps1 [-BuildDir <dir>]` does this for you: it runs `/p` inside a small host window (and saves
+`<dir>\test\preview.png`), then runs `/s` and checks that moving the mouse exits it. `tools/windows/shot.ps1 -Out <png>`
+takes a screenshot of the primary screen after a delay, scaled down to 1920 wide.
 
 ### Quality presets and frame cap
 
@@ -184,6 +187,12 @@ The script:
 - adds the user to the `video`, `render` and `input` groups;
 - writes `/etc/default/imagetunnel` and enables `imagetunnel.service`;
 - with `--kiosk`, stops the Pi from booting into the desktop.
+
+To redeploy from the Windows PC without typing a password, run the one-time setup in `tools/pi-key-setup/`. Upload
+`imagetunnel-key-setup.sh` and `imagetunnel_ed25519.pub` to your home folder on the Pi, then run
+`bash ~/imagetunnel-key-setup.sh`. The script lets that key log in, but only from the LAN (`192.168.2.*`). It hands
+`/opt/imagetunnel` to your user and adds a sudo rule that covers only stopping, starting and restarting
+`imagetunnel`. The script hardcodes the user `rowan`, so edit it if your Pi user is different.
 
 Logs: `journalctl -u imagetunnel -f`.
 
