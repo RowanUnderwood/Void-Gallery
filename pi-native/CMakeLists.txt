@@ -12,7 +12,8 @@ option(IT_BUILD_TESTS "Build unit tests" ON)
 
 # Two platforms share this code:
 #   Linux / Raspberry Pi : OpenGL ES 3.1, KMS/DRM kiosk, libcurl            (deploy/install.sh)
-#   Windows (MSYS2 UCRT64): desktop OpenGL 4.3 via glad, WinHTTP, .scr screensaver, fully static
+#   Windows (MSYS2 UCRT64 for x64, CLANGARM64 for ARM64): desktop OpenGL 4.3 via glad, WinHTTP,
+#     .scr screensaver, fully static
 if(WIN32)
   set(IT_WINDOWS ON)
   enable_language(RC)
@@ -43,6 +44,12 @@ if(IT_WINDOWS)
     glad SDL2::SDL2-static ${WEBP_STATIC} ${SHARPYUV_STATIC} winhttp opengl32 dwmapi ole32 uuid shell32
     Threads::Threads)
   set(IMGUI_GL_DEFS "")
+  # Fully static executables. -static-libgcc/-static-libstdc++ are GCC-only; clang needs just -static.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(IT_STATIC_LINK -static -static-libgcc -static-libstdc++)
+  else()
+    set(IT_STATIC_LINK -static)
+  endif()
 
   # Video-folder image source: a static, decode-only LGPL FFmpeg built by
   # tools/windows/build-ffmpeg.sh. Without it the build still works, just without that source.
@@ -59,7 +66,12 @@ if(IT_WINDOWS)
     if(FF_avformat AND FF_avcodec AND FF_swscale AND FF_avutil AND DAV1D_STATIC AND ZLIB_STATIC)
       target_include_directories(it_platform INTERFACE ${IT_FFMPEG_DIR}/include)
       target_compile_definitions(it_platform INTERFACE IT_VIDEO)
-      target_link_libraries(it_platform INTERFACE ${_ff} ${DAV1D_STATIC} ${ZLIB_STATIC} bcrypt user32 atomic)
+      target_link_libraries(it_platform INTERFACE ${_ff} ${DAV1D_STATIC} ${ZLIB_STATIC} bcrypt user32)
+      # GCC needs libatomic; clang (CLANGARM64) has the atomics in its own runtime and ships no libatomic.
+      find_library(ATOMIC_LIB NAMES atomic libatomic.a)
+      if(ATOMIC_LIB)
+        target_link_libraries(it_platform INTERFACE ${ATOMIC_LIB})
+      endif()
       message(STATUS "Video folder source: ON (FFmpeg in ${IT_FFMPEG_DIR})")
     else()
       set(IT_VIDEO OFF)
@@ -78,7 +90,8 @@ else()
 endif()
 
 # Jolt Physics (floating mode's optional rigid-body collisions). Portable x86 build: SSE4.2 only,
-# no AVX/AVX2/FMA, so the .scr runs on any x64 CPU; on ARM64 (Pi) these switches are ignored.
+# no AVX/AVX2/FMA, so the .scr runs on any x64 CPU; on ARM64 (Pi, Windows on ARM) these switches
+# are ignored and Jolt uses NEON.
 foreach(opt TARGET_UNIT_TESTS TARGET_HELLO_WORLD TARGET_PERFORMANCE_TEST TARGET_SAMPLES TARGET_VIEWER
             USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD INTERPROCEDURAL_OPTIMIZATION
             DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE GENERATE_DEBUG_SYMBOLS
@@ -90,6 +103,14 @@ set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
 FetchContent_Declare(JoltPhysics GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git GIT_TAG v5.2.0
                      GIT_SHALLOW TRUE SOURCE_SUBDIR Build)
 FetchContent_MakeAvailable(JoltPhysics)
+# Jolt v5.2's Core.h uses std::is_trivial without including <type_traits>. GCC and older libc++
+# pull it in through other headers; newer libc++ (clang 23, CLANGARM64) does not. Add the include.
+set(_jolt_core "${joltphysics_SOURCE_DIR}/Jolt/Core/Core.h")
+file(READ "${_jolt_core}" _jolt_core_src)
+if(NOT _jolt_core_src MATCHES "#include <type_traits>")
+  string(REPLACE "#include <cstdint>\n" "#include <cstdint>\n#include <type_traits>\n" _jolt_core_src "${_jolt_core_src}")
+  file(WRITE "${_jolt_core}" "${_jolt_core_src}")
+endif()
 
 find_package(nlohmann_json 3.9 QUIET)
 if(NOT nlohmann_json_FOUND)
@@ -184,7 +205,7 @@ if(IT_WINDOWS)
   target_link_libraries(imagetunnel PRIVATE itcore)
   target_compile_definitions(imagetunnel PRIVATE IT_CONSOLE)
   foreach(t imagetunnel_scr imagetunnel)
-    target_link_options(${t} PRIVATE -static -static-libgcc -static-libstdc++)
+    target_link_options(${t} PRIVATE ${IT_STATIC_LINK})
   endforeach()
 else()
   add_executable(imagetunnel src/main.cpp)
@@ -196,7 +217,7 @@ if(IT_BUILD_TESTS)
   add_executable(imagetunnel_tests tests/tests.cpp)
   target_link_libraries(imagetunnel_tests PRIVATE itcore)
   if(IT_WINDOWS)
-    target_link_options(imagetunnel_tests PRIVATE -static -static-libgcc -static-libstdc++)
+    target_link_options(imagetunnel_tests PRIVATE ${IT_STATIC_LINK})
   endif()
   enable_testing()
   add_test(NAME unit COMMAND imagetunnel_tests)

@@ -70,6 +70,24 @@ build-win/imagetunnel_tests.exe
 `core.autocrlf=false` (CRLF line endings break FFmpeg's `configure`). Without FFmpeg the build still works, just
 without the video folder: CMake prints `Video folder source: OFF`.
 
+### Build for Windows on ARM64 (MSYS2 CLANGARM64)
+
+On ARM64 laptops (Snapdragon X, NVIDIA N1X), build natively from the **CLANGARM64** shell. The x64 build does
+run there under emulation, but its CPU work (WebP and video decoding, physics) is then translated; the native build
+uses NEON throughout. It needs a GPU driver with native OpenGL 4.3. NVIDIA's ARM64 driver has one; Qualcomm
+drivers only map OpenGL onto DirectX 12, which is slower.
+
+```bash
+pacman -S mingw-w64-clang-aarch64-{clang,cmake,ninja,SDL2,libwebp,glm,nlohmann-json,pkgconf,dav1d,zlib} make diffutils git
+tools/windows/build-ffmpeg.sh                      # default prefix /c/imagetunnel-deps/ffmpeg-arm64, no nasm needed
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DIT_FFMPEG_DIR=C:/imagetunnel-deps/ffmpeg-arm64
+cmake --build build-arm64
+build-arm64/imagetunnel_tests.exe
+```
+
+If pacman reports a conflict between `SDL2` and `sdl2-compat`, leave `sdl2-compat` installed. Its static
+`libSDL2.a` has SDL3 linked in, so the `.scr` is still a single file that needs only Windows DLLs.
+
 This produces:
 - **`ImageTunnel.scr`:** the screensaver, about 23 MB (17 MB stripped), most of it FFmpeg. It is fully static
   (SDL2, libwebp, FFmpeg and the C++ runtime are linked in) and needs only DLLs that ship with Windows 10/11.

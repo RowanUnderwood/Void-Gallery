@@ -128,6 +128,7 @@ int App::run(const AppOptions& opts) {
 bool App::initWindow() {
 #if defined(IT_DESKTOP_GL)
     // Real pixels on 4K / scaled desktops, and don't minimise the fullscreen window on focus loss.
+    platform::enableHighDpi();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     if (opts_.saver == SaverMode::Preview) SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, "1");

@@ -51,6 +51,17 @@ void* createPreviewChild(void* parentHwnd) {
 
 bool windowAlive(void* hwnd) { return hwnd && IsWindow(static_cast<HWND>(hwnd)); }
 
+void enableHighDpi() {
+    // Per-monitor v2, looked up at runtime so it doesn't depend on the headers' _WIN32_WINNT.
+    using SetCtxFn = BOOL(WINAPI*)(HANDLE);
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        if (auto fn = reinterpret_cast<SetCtxFn>(
+                reinterpret_cast<void*>(GetProcAddress(user32, "SetProcessDpiAwarenessContext")))) {
+            fn(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        }
+    }
+}
+
 bool acquireSingleInstance() {
     // Intentionally leaked: the mutex lives until the process exits.
     CreateMutexW(nullptr, TRUE, L"Local\\ImageTunnelScreensaver");
@@ -127,6 +138,7 @@ std::string configDir() { return xdgDir("XDG_CONFIG_HOME", ".config"); }
 std::string cacheDir() { return xdgDir("XDG_CACHE_HOME", ".cache"); }
 void* createPreviewChild(void*) { return nullptr; }
 bool windowAlive(void*) { return false; }
+void enableHighDpi() {}
 bool acquireSingleInstance() { return true; }
 void showError(const std::string& title, const std::string& message) {
     std::fprintf(stderr, "%s: %s\n", title.c_str(), message.c_str());

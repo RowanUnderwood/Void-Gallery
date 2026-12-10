@@ -168,6 +168,8 @@ cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DIT_FFMPEG_DIR=/h/i
 cmake --build build-win
 ```
 
+On a **Windows on ARM64** laptop, build natively from the **CLANGARM64** shell instead (`mingw-w64-clang-aarch64-…` packages, no nasm). See [`pi-native/README.md`](pi-native/README.md#build-for-windows-on-arm64-msys2-clangarm64).
+
 - **Output:** `build-win/ImageTunnel.scr`, a single self-contained file of about 23 MB (mostly FFmpeg) that needs no extra DLLs on Windows 10/11.
 - **Video folder:** in *Server / Local Images*, **Use local video folder** shows random stills grabbed live from every video under a folder, with options to avoid intros and credits, skip short videos, reject black frames and crop letterbox bars. Without FFmpeg the build still works, just without this option.
 - **Install:** right-click the `.scr` and choose **Install** (or copy it to `C:\Windows\System32`). Then pick **Image Tunnel** under *Settings → Personalization → Lock screen → Screen saver*.
