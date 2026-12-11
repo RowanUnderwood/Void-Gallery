@@ -44,6 +44,8 @@ struct AppOptions {
     std::string benchMode;
     float benchSeconds = 120.0f;
     std::string benchCsv;
+    std::string shotPath;        // --shot: save the window as PNG `shotDelay` s after the scene is ready, then quit
+    float shotDelay = 4.0f;
     SaverMode saver = SaverMode::None;
     void* previewParent = nullptr;  // HWND for /p
 };
@@ -61,6 +63,7 @@ private:
     bool initWindow();
     void createBlankWindows();
     void shutdown();
+    void saveShot();  // --shot
 
     void loadConfig(bool useOverride);
     std::string resolveSource(const json* local) const;

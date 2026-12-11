@@ -9,6 +9,8 @@
 #include <functional>
 #include <thread>
 
+#include <stb_image_write.h>  // implementation in main.cpp
+
 #include "assets/VideoIndex.h"
 #include "modes/FloatingMode.h"
 #include "modes/GridMode.h"
@@ -1076,6 +1078,7 @@ void App::frame() {
 
     gpuTimer_->end();
     const float cpuMs = static_cast<float>(seconds(SDL_GetPerformanceCounter() - start) * 1000.0);
+    if (!opts_.shotPath.empty() && readySince_ >= 0 && time_ - readySince_ > opts_.shotDelay) saveShot();
 #if defined(IT_DESKTOP_GL)
     pacer_.beforeSwap();
 #else
@@ -1124,6 +1127,20 @@ void App::frame() {
             running_ = false;
         }
     }
+}
+
+// --shot: reads back the window (the frame about to be presented) and saves it as PNG, then quits.
+void App::saveShot() {
+    std::vector<unsigned char> px(static_cast<size_t>(screenW_) * screenH_ * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, screenW_, screenH_, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    stbi_flip_vertically_on_write(1);
+    const bool ok = stbi_write_png(opts_.shotPath.c_str(), screenW_, screenH_, 4, px.data(), screenW_ * 4) != 0;
+    std::printf("[shot] %s %s (%dx%d)\n", ok ? "saved" : "FAILED", opts_.shotPath.c_str(), screenW_, screenH_);
+    opts_.shotPath.clear();
+    running_ = false;
 }
 
 }  // namespace it

@@ -10,6 +10,7 @@
 
 #include "fx/FxTypes.h"
 #include "fx/LightActor.h"
+#include "render/Gl.h"
 #include "render/MathUtil.h"
 
 namespace it {
@@ -17,6 +18,7 @@ namespace it {
 struct Renderer;
 struct ModeSettings;
 struct FxSettings;
+struct ModeContext;
 
 class MovingLights {
 public:
@@ -30,7 +32,8 @@ public:
         pending_ = 0;
     }
     void update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene);
-    void drawOrbs(Renderer& gfx, const Camera& cam, float fogDensity) const;
+    // Draws the orbs and light models.
+    void draw(ModeContext& ctx) const;
 
     // Indices of up to `maxN` lights nearest to `p` (within range); returns the count.
     int nearest(const glm::vec3& p, int maxN, int* out) const;
@@ -44,7 +47,11 @@ public:
 private:
     void spawn(int i, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene, bool initial);
 
+    void pickModel(Light& l, const FxSettings& fx);
+    void orient(Light& l, float dt, const fx::Scene& scene);
+
     std::vector<Light> lights_;
+    mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
     int pending_ = 0;  // lights still to spawn (setup() before the scene exists)
     bool randomColor_ = false;
 };

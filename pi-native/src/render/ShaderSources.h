@@ -80,6 +80,64 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- prop
+// Light models (fx/Models.cpp): Lambert from the nearest scene lights plus a soft fill so they read in
+// dark scenes, and glowing parts (vertex colour alpha). White glowing parts take the light's colour.
+inline const char* kPropVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNrm;
+layout(location = 2) in vec2 aUv;
+layout(location = 3) in vec4 aColor;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec4 vColor;
+out float vFogDepth;
+void main() {
+  vec4 w = uModel * vec4(aPos, 1.0);
+  vWorld = w.xyz;
+  vNormal = mat3(uModel) * aNrm;
+  vColor = aColor;
+  vec4 mv = uView * w;
+  vFogDepth = -mv.z;
+  gl_Position = uProj * mv;
+}
+)";
+
+inline const char* kPropFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+uniform vec3 uAmbient;
+uniform int uNumLights;
+uniform vec3 uLightPos[8];
+uniform vec3 uLightColor[8];
+uniform float uLightRange[8];
+uniform vec3 uGlowColor;   // sRGB
+uniform float uGlow;       // 0..1 (fade in, flicker)
+uniform float uFogDensity;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec4 vColor;
+in float vFogDepth;
+out vec4 fragColor;
+void main() {
+  vec3 n = normalize(vNormal);
+  vec3 albedo = pow(vColor.rgb, vec3(2.2));
+  vec3 irr = uAmbient + vec3(0.9) * (0.55 + 0.45 * n.y);
+  for (int i = 0; i < 8; ++i) {
+    if (i >= uNumLights) break;
+    vec3 L = uLightPos[i] - vWorld;
+    float d = length(L);
+    irr += uLightColor[i] * distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
+  }
+  vec3 lit = linearToSrgb(albedo * irr / PI);
+  float white = step(0.99, min(vColor.r, min(vColor.g, vColor.b)));
+  vec3 glow = mix(vColor.rgb, uGlowColor, white) * (0.35 + 0.65 * uGlow);
+  vec3 c = mix(lit, glow, vColor.a);
+  fragColor = vec4(applyFog(c, uFogDensity, vFogDepth), 1.0);
+}
+)";
+
 // ----------------------------------------------------------------------------- maze
 // Walls / floor / ceiling / frames / paintings: Lambert + optional normal map. Specular is either a
 // faint fixed Blinn-Phong lobe or, with a roughness map (desktop), a normalised Blinn-Phong lobe whose

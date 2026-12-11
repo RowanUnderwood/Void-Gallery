@@ -111,7 +111,7 @@ void TunnelMode::render() {
         batch_.add(&segment_, m, t.uv, t.tex.get(), view, opacity);
     }
     batch_.draw(ctx_);
-    ctx_.lights.drawOrbs(ctx_.gfx, ctx_.cam, static_cast<float>(s().fogDensity));
+    ctx_.lights.draw(ctx_);
 }
 
 }  // namespace it

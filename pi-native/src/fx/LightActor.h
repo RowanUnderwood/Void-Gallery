@@ -51,6 +51,9 @@ struct LightActor {
     glm::quat orient{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 angVel{0.0f};
     float scale = 1.0f;
+    glm::vec3 heading{0.0f, 0.0f, 1.0f};  // smoothed direction of travel
+    glm::vec3 prevPos{0.0f};
+    float sweep = 0.0f;                   // spot models: beam sweep phase
 };
 
 }  // namespace it::fx

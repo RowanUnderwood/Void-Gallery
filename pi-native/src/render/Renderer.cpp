@@ -13,6 +13,7 @@ bool Renderer::init() {
     bool ok = card.build("card", shaders::kCardVS, shaders::kCardFS);
     ok &= maze.build("maze", shaders::kMazeVS, shaders::kMazeFS);
     ok &= unlit.build("unlit", shaders::kUnlitVS, shaders::kUnlitFS);
+    ok &= prop.build("prop", shaders::kPropVS, shaders::kPropFS);
     ok &= depth.build("depth", shaders::kDepthVS, shaders::kDepthFS);
     ok &= mazeDepth.build("mazeDepth", shaders::kMazeDepthVS, shaders::kDepthFS);
     ok &= present.build("present", shaders::kPresentVS, shaders::kPresentFS);

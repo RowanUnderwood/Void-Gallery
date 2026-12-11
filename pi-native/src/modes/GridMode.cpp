@@ -156,7 +156,7 @@ void GridMode::render() {
         }
     }
     batch_.draw(ctx_);
-    ctx_.lights.drawOrbs(ctx_.gfx, ctx_.cam, static_cast<float>(s().fogDensity));
+    ctx_.lights.draw(ctx_);
 }
 
 }  // namespace it

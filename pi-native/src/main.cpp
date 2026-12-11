@@ -49,6 +49,8 @@ void usage() {
         "  --threads N          decode worker threads (default: auto)\n"
         "  --bench MODE         run MODE (floating|tunnel|grid|maze) and report frame times\n"
         "  --seconds N          benchmark duration (default 120)\n"
+        "  --shot PNG           save a screenshot of the window once the scene has run for\n"
+        "                       --shot-delay seconds (default 4), then quit\n"
         "  --csv PATH           write per-frame benchmark CSV\n"
 #if defined(IT_VIDEO)
         "  --grab-test DIR N [K]  open N random videos under DIR, grab K frames from each (default 1),\n"
@@ -156,6 +158,8 @@ int realMain(int argc, char** argv) {
         else if (a == "--frame-cap") o.frameCap = std::atoi(next("--frame-cap").c_str());
         else if (a == "--threads") o.decodeThreads = std::atoi(next("--threads").c_str());
         else if (a == "--bench") o.benchMode = next("--bench");
+        else if (a == "--shot") o.shotPath = next("--shot");
+        else if (a == "--shot-delay") o.shotDelay = static_cast<float>(std::atof(next("--shot-delay").c_str()));
         else if (a == "--seconds") o.benchSeconds = static_cast<float>(std::atof(next("--seconds").c_str()));
         else if (a == "--csv") o.benchCsv = next("--csv");
 #if defined(IT_VIDEO)

@@ -10,6 +10,7 @@ struct Renderer {
     gl::Shader card;
     gl::Shader maze;
     gl::Shader unlit;
+    gl::Shader prop;      // light models (fx)
     gl::Shader depth;
     gl::Shader mazeDepth;
     gl::Shader present;

@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <string>
 
+#include <glm/gtx/quaternion.hpp>
+
 #include "config/Config.h"
+#include "fx/Models.h"
 #include "fx/Paths.h"
+#include "modes/Mode.h"
 #include "render/Renderer.h"
 
 namespace it {
@@ -32,7 +36,10 @@ void MovingLights::spawn(int i, const ModeSettings& s, const FxSettings& fx, con
     fx::spawnLight(lights_, i, fx::choosePath(p), scene, p, initial);
     Light& l = lights_[i];
     l.srgb = randomColor_ ? hslToRgb(frand(), 1.0f, 0.5f) : glm::vec3(1.0f);
+    pickModel(l, fx);
     l.linear = srgbToLinear(l.srgb);
+    l.prevPos = l.pos;
+    l.heading = glm::vec3(0, 0, 1);
     // Initial lights are already in place; classic lights enter at the far end, deep in the fog.
     if (initial || l.path == fx::Path::Classic || l.path == fx::Path::Varied) l.age = kFadeIn;
 }
@@ -48,12 +55,129 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
         if (!fx::stepLight(lights_, i, dt, scene, p)) spawn(i, s, fx, scene, false);
         Light& l = lights_[i];
         l.power = std::min(1.0f, l.age / kFadeIn);
+        if (l.model >= 0) orient(l, dt, scene);
+        l.prevPos = l.pos;
     }
 }
 
-void MovingLights::drawOrbs(Renderer& gfx, const Camera& cam, float fogDensity) const {
+void MovingLights::pickModel(Light& l, const FxSettings& fx) {
+    l.model = -1;
+    l.scale = 1.0f;
+    if (!fx.enabled || !fx.models) return;
+    if (frand() >= 0.35f + 0.6f * static_cast<float>(fx.chaos)) return;
+    const auto& lib = fx::modelLibrary();
+    std::vector<int> allowed;
+    for (int i = 0; i < static_cast<int>(lib.size()); ++i) {
+        if (std::find(fx.disabledModels.begin(), fx.disabledModels.end(), lib[i].name) != fx.disabledModels.end()) continue;
+        allowed.push_back(i);
+    }
+    if (allowed.empty()) return;
+    l.model = allowed[static_cast<size_t>(frand() * allowed.size()) % allowed.size()];
+    const auto& def = lib[l.model];
+    l.scale = 0.8f + 0.45f * frand();
+    // The model's own colour, nudged a little so two of the same don't look identical.
+    const glm::vec3 jitter(0.9f + 0.2f * frand(), 0.9f + 0.2f * frand(), 0.9f + 0.2f * frand());
+    l.srgb = glm::clamp(def.lightColor * jitter, glm::vec3(0.0f), glm::vec3(1.0f));
+    l.orient = glm::angleAxis(frand() * 2.0f * kPi, glm::vec3(0, 1, 0));
+    l.angVel = glm::normalize(glm::vec3(frand() - 0.5f, frand() - 0.5f, frand() - 0.5f) + glm::vec3(1e-3f)) *
+               (0.4f + frand() * 1.2f);
+    l.sweep = frand() * 2.0f * kPi;
+}
+
+void MovingLights::orient(Light& l, float dt, const fx::Scene& scene) {
+    const auto& def = fx::modelLibrary()[l.model];
+    if (dt > 0.0f) {
+        const glm::vec3 v = (l.pos - l.prevPos) / dt;
+        if (glm::dot(v, v) > 1e-4f) l.heading = glm::normalize(glm::mix(l.heading, glm::normalize(v), std::min(1.0f, 4.0f * dt)));
+    }
+    switch (def.facing) {
+    case fx::Facing::Spin:
+        l.orient = glm::normalize(glm::angleAxis(l.angVel.y * dt, glm::vec3(0, 1, 0)) * l.orient);
+        break;
+    case fx::Facing::Tumble:
+        if (glm::dot(l.angVel, l.angVel) > 0.0f)
+            l.orient = glm::normalize(glm::angleAxis(glm::length(l.angVel) * dt, glm::normalize(l.angVel)) * l.orient);
+        break;
+    case fx::Facing::Velocity: {
+        const glm::quat want = glm::rotation(glm::vec3(0, 1, 0), l.heading);
+        l.orient = glm::slerp(l.orient, want, std::min(1.0f, 5.0f * dt));
+        break;
+    }
+    case fx::Facing::Sweep: {
+        // Point outward at the pictures around (tunnel wall / floating cards), or ahead into the grid,
+        // and sweep the beam around that direction.
+        l.sweep += dt * 0.8f;
+        glm::vec2 out = glm::vec2(l.pos) - scene.bounds.center;
+        out = glm::length(out) > 1e-3f ? glm::normalize(out) : glm::vec2(1, 0);
+        glm::vec3 aim = scene.bounds.box ? glm::vec3(0, 0, -1) : glm::normalize(glm::vec3(out * 0.8f, -0.6f));
+        const glm::vec3 side = glm::normalize(glm::cross(aim, glm::vec3(0.3f, 1.0f, 0.1f)));
+        const glm::vec3 up = glm::cross(side, aim);
+        aim = glm::normalize(aim + side * 0.6f * std::sin(l.sweep) + up * 0.35f * std::sin(l.sweep * 1.7f));
+        const glm::quat want = glm::rotation(def.spotDir, aim);
+        l.orient = glm::slerp(l.orient, want, std::min(1.0f, 3.0f * dt));
+        break;
+    }
+    }
+}
+
+void MovingLights::draw(ModeContext& ctx) const {
+    Renderer& gfx = ctx.gfx;
+    const Camera& cam = ctx.cam;
+    const ModeSettings& s = ctx.cfg.cur();
+    const float fogDensity = static_cast<float>(s.fogDensity);
+    bool anyModel = false;
+    for (const auto& l : lights_) anyModel |= l.model >= 0;
+    if (anyModel) {
+        const auto& lib = fx::modelLibrary();
+        if (meshes_.size() != lib.size()) {
+            meshes_.clear();
+            meshes_.resize(lib.size());
+            for (size_t i = 0; i < lib.size(); ++i) meshes_[i].upload(lib[i].geo.verts, lib[i].geo.idx);
+        }
+        auto& sh = gfx.prop;
+        sh.use();
+        sh.set("uView", cam.view());
+        sh.set("uProj", cam.proj());
+        sh.set("uAmbient", glm::vec3(static_cast<float>(s.ambientIntensity)));
+        sh.set("uFogDensity", fogDensity);
+        glDisable(GL_CULL_FACE);
+        const float intensity = static_cast<float>(s.lightIntensity);
+        const int maxLights = std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw);
+        for (size_t li = 0; li < lights_.size(); ++li) {
+            const Light& l = lights_[li];
+            if (l.model < 0 || l.power <= 0.01f) continue;
+            const auto& def = lib[l.model];
+            const float size = def.size * l.scale * std::max(0.05f, l.power);
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), l.pos) * glm::mat4_cast(l.orient) *
+                          glm::scale(glm::mat4(1.0f), glm::vec3(size)) * glm::translate(glm::mat4(1.0f), -def.anchor);
+            // Other lights shine on the model (its own light sits inside it).
+            int idx[caps::kMaxLightsPerDraw + 1];
+            const int found = nearest(l.pos, std::min(maxLights + 1, caps::kMaxLightsPerDraw), idx);
+            glm::vec3 pos[caps::kShaderLights], col[caps::kShaderLights];
+            float range[caps::kShaderLights];
+            int n = 0;
+            for (int k = 0; k < found && n < maxLights; ++k) {
+                if (idx[k] == static_cast<int>(li)) continue;
+                pos[n] = lights_[idx[k]].pos;
+                col[n] = lights_[idx[k]].linear * (intensity * lights_[idx[k]].power);
+                range[n] = kRange;
+                ++n;
+            }
+            sh.set("uNumLights", n);
+            if (n > 0) {
+                sh.setArray("uLightPos", pos, n);
+                sh.setArray("uLightColor", col, n);
+                sh.setArray("uLightRange", range, n);
+            }
+            sh.set("uModel", m);
+            sh.set("uGlowColor", l.srgb);
+            sh.set("uGlow", l.power);
+            meshes_[l.model].draw();
+            ++gfx.drawCalls;
+        }
+    }
     for (const auto& l : lights_) {
-        if (l.power <= 0.01f) continue;
+        if (l.power <= 0.01f || l.model >= 0) continue;
         glm::mat4 m = glm::translate(glm::mat4(1.0f), l.pos);
         if (l.power < 1.0f) m = glm::scale(m, glm::vec3(l.power));
         gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity);
