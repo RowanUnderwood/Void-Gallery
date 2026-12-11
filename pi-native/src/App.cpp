@@ -74,6 +74,8 @@ int App::run(const AppOptions& opts) {
         pi.msaa = 0;
         pi.mazeShadows = "off";
         pi.frameCap = 30;
+        cfg_.globals.fx.bloom = false;
+        cfg_.globals.fx.maxShadowedSpots = 0;
         cfg_.globals.showStats = false;
         cfg_.globals.useStereo = false;
     }

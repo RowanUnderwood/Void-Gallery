@@ -120,15 +120,15 @@ takes a screenshot of the primary screen after a delay, scaled down to 1920 wide
 
 The **Display & Quality** section of the settings has a **Quality Preset**:
 
-| Preset | Render scale | MSAA | Maze shadows | Lights / draw | Roughness | Textures | Anisotropy | Images |
-|---|---|---|---|---|---|---|---|---|
-| low | 0.75 | off | off | 4 | no | 1024 | 4× | quarter-res |
-| medium | 1.0 | 2× | nearest, 1024 | 6 | no | 1024 | 8× | half-res |
-| high | 1.0 | 4× | all, 2048 | 8 | yes | 2048 | 16× | half-res |
-| **ultra** (default) | 2.0 (supersampled) | 8× | all, 4096 | 8 | yes | 4096 | 16× | full-res |
+| Preset | Render scale | MSAA | Maze shadows | Lights / draw | Roughness | Textures | Anisotropy | Images | [Light FX](#light-fx) |
+|---|---|---|---|---|---|---|---|---|---|
+| low | 0.75 | off | off | 4 | no | 1024 | 4× | quarter-res | models and paths only |
+| medium | 1.0 | 2× | nearest, 1024 | 6 | no | 1024 | 8× | half-res | + 4k particles |
+| high | 1.0 | 4× | all, 2048 | 8 | yes | 2048 | 16× | half-res | + 12k particles, 2 shadowed spots (1024), bloom |
+| **ultra** (default) | 2.0 (supersampled) | 8× | all, 4096 | 8 | yes | 4096 | 16× | full-res | 32k particles, 4 shadowed spots (2048), bloom |
 
 Ultra is the maximum of every quality setting. It was measured on an RTX 5090 at 3840×2160, with vsync off:
-- **Ultra:** the worst mode's GPU p99 is 1.4 ms per frame.
+- **Ultra:** the worst mode's GPU p99 is 1.4 ms per frame, with Light FX at chaos 1 included.
 - **Ultra with every content limit maxed and 3D SBS on:** the worst frame p99 is 4 ms. The content limits are 20 lights, a 50-row tunnel, a 20×20 grid, 500 floating images, and a 41×41 maze with 200 paintings.
 
 Pick a lower preset on weaker GPUs; the stats overlay (`P`) shows GPU time per frame. Changing any individual
@@ -234,6 +234,33 @@ switches to a different one of the four modes. The timer starts once the new mod
 - Each mode keeps its own settings, and the panel shows the settings of the mode currently on screen.
 - Random mode is stored as `globals.pi.randomMode` / `randomInterval`, not as `activeMode`, so a saved file
   still works in `index.html`. Use **Save Config** to keep it across restarts.
+
+### Light FX
+
+In floating, tunnel and grid mode the moving lights can be much more than drifting orbs. Each time a light
+spawns it rolls, at random, for:
+- **A flight path:** varied speed, angled entry, corkscrew, erratic firefly, stop-and-go darts, chasing
+  another light, orbiting a partner, bouncing off pictures and the tunnel wall, swooping past the camera,
+  or hovering nearby for a while.
+- **A model** instead of the orb: 27 low-poly objects built in code (no asset files), from lanterns,
+  candles and lava lamps to planets, a UFO, a teapot, a rubber duck, a skull, a garden gnome and a lucky cat.
+  Glowing parts take the light's colour.
+- **A particle effect:** fire, smoke, sparks, lightning, blaster shots, fireworks, steam, rocket exhaust,
+  comet trails, sparkles, bubbles or embers. Models use their natural spot (candle flame, rocket engine,
+  ray-gun barrel, teapot spout).
+- **Spotlights:** the flashlight, desk lamp and lighthouse cast a sweeping cone; the nearest ones get
+  shadow maps of the pictures and models.
+- **Flashes:** muzzle flashes, lightning strikes and firework bursts briefly light up nearby pictures.
+- **Picture hits (rare):** a shot, strike or firework that reaches a picture can knock it tumbling out of
+  the scene or burn it away; a fresh image then takes its slot. Rate-limited (default: at most one a minute).
+
+The **Light FX** section of the settings has a master switch (off = the classic orbs), **Chaos** (0–1, how
+often lights get each feature) and a switch for every feature, plus the particle and shadow budgets. The
+settings are stored under `globals.fx`, which the web viewer ignores. Maze mode never uses Light FX.
+
+Test hooks (for screenshots): `IT_FX_TEST=burn` or `IT_FX_TEST=knock` hits the picture nearest the camera
+every 4 s; with `IT_SHOT_AFTER_HIT=1`, `--shot <png>` waits for the first hit instead of a fixed delay.
+`--shot <png> [--shot-delay s]` saves the window from inside the app and quits.
 
 ### Rotated monitors and frame cap
 
@@ -371,11 +398,13 @@ src/assets     ImageSource (HTTP + cache / files), decoder (libwebp, stb), worke
                video folder (VideoIndex scan, VideoFrameGrabber via FFmpeg, VideoSource)
 src/render     GL helpers, primitives, shaders, scaled/MSAA scene target
 src/modes      Floating, Tunnel (+UV math), Grid, Maze (+generator / line of sight), CardBatch, MovingLights
+src/fx         Light FX: flight paths, models, particles / emitters / projectiles, debris, spotlight shadows
 src/ui         Dear ImGui settings / stats / loading overlays
 src/util       Frame statistics, benchmark recorder, auto-quality, thermal monitor
 deploy/        systemd unit + install script
 tools/         bench.sh, docker/ (headless test), windows/ (FFmpeg build, screensaver test, screenshots),
                pi-key-setup/ (password-less deploys)
 tests/         unit tests (maze connectivity, line of sight vs brute force, tunnel UVs, config round-trip,
-               video skip window / letterbox / black frames, video folder scan + saved list)
+               video skip window / letterbox / black frames, video folder scan + saved list, Light FX
+               config and flight paths)
 ```
