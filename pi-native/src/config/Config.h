@@ -104,6 +104,27 @@ struct PiSettings {
     bool videoCropLetterbox = true;    // cut off black bars
 };
 
+// "Light FX" for floating / tunnel / grid (native builds only; stored under globals.fx, which the web
+// viewer ignores). Every feature is rolled at random per light, scaled by `chaos`; `enabled = false`
+// gives the classic drifting orbs. Maze mode never uses any of it.
+struct FxSettings {
+    bool enabled = true;            // master switch (off = classic orbs, as index.html)
+    double chaos = 0.5;             // 0..1: how often lights get a model / path / emitter
+    bool models = true;             // lights carry a model (teapot, lantern, ...) instead of an orb
+    bool paths = true;              // varied flight paths (spirals, chases, bounces, ...)
+    bool emitters = true;           // particle effects attached to lights (fire, smoke, ...)
+    bool impacts = true;            // rare: projectiles knock pictures spinning or burn them
+    bool spotlights = true;         // flashlight / lamp models cast a cone instead of a point
+    bool shadows = true;            // spotlights cast shadows (up to maxShadowedSpots)
+    bool flashes = true;            // muzzle flashes, lightning and fireworks light up pictures
+    bool bloom = true;              // glow around bright pixels
+    int maxParticles = 4000;
+    int maxShadowedSpots = 2;
+    int shadowRes = 1024;
+    double impactsPerMinute = 1.0;  // upper bound on picture effects (spin-outs / burns)
+    std::vector<std::string> disabledModels;
+};
+
 struct Globals {
     std::string serverPath = "images";
     std::string quality = "quarter";   // full | half | quarter
@@ -115,6 +136,7 @@ struct Globals {
                                                   "Tiles084_1K-PNG", "WoodFloor071_1K-PNG"};
     std::vector<std::string> imageFolders = {"transparentimages", "movieposters", "images", "AIimages"};
     PiSettings pi;
+    FxSettings fx;
 };
 
 // Hardware limits per platform. The Pi values are the cuts from PI_NATIVE_PLAN.md section 3; the
@@ -134,6 +156,9 @@ constexpr int kMaxShadowRes = 4096;
 constexpr int kMaxMsaa = 8;
 constexpr double kMaxRenderScale = 2.0;
 constexpr int kMaxSpots = 6;
+constexpr int kMaxParticles = 65536;
+constexpr int kMaxShadowedSpots = 4;
+constexpr int kMaxFxShadowRes = 4096;
 #else
 constexpr bool kDesktop = false;
 constexpr int kMaxTunnelRows = 20;
@@ -148,6 +173,9 @@ constexpr int kMaxShadowRes = 512;
 constexpr int kMaxMsaa = 4;
 constexpr double kMaxRenderScale = 1.0;
 constexpr int kMaxSpots = 4;
+constexpr int kMaxParticles = 4096;
+constexpr int kMaxShadowedSpots = 1;
+constexpr int kMaxFxShadowRes = 512;
 #endif
 #if defined(IT_VIDEO)
 constexpr bool kVideo = true;   // video-folder image source (Windows build with ffmpeg)

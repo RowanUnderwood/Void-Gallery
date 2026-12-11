@@ -18,6 +18,10 @@ public:
     size_t texturesNeeded() const override;
     int preferredTextureEdge() const override { return 384; }
     std::string status() const override;
+    fx::Bounds fxBounds() const override;
+
+protected:
+    void collectFxTargets(std::vector<fx::Target>& out) const override;
 
 private:
     struct Tile {

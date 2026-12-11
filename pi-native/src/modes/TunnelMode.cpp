@@ -98,7 +98,7 @@ void TunnelMode::update(float dt, float time) {
         if (t.z > recycleZ) t.z -= totalDepth_;
     }
 
-    ctx_.lights.update(dt, s());
+    updateLights(dt);
 }
 
 void TunnelMode::render() {

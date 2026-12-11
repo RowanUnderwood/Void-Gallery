@@ -19,7 +19,24 @@ std::string FloatingMode::status() const {
     std::snprintf(buf, sizeof(buf), "floating %zu cards  collisions %s%s  contacts %s  solver %.2f ms", cards_.size(),
                   activeCollisions_.c_str(), activeCollisions_ == "physics" ? (physicsSpin_ ? " (spin)" : " (no spin)") : "",
                   contacts.c_str(), solverMs_);
-    return buf;
+    return std::string(buf) + "  lights " + ctx_.lights.pathSummary();
+}
+
+glm::quat FloatingMode::orientationOf(const Card& c) const {
+    if (activeCollisions_ == "physics") return c.orient;
+    if (c.rot != glm::vec3(0.0f)) return quatXYZ(c.rot.x, c.rot.y, c.rot.z);
+    return glm::quat(1, 0, 0, 0);
+}
+
+void FloatingMode::collectFxTargets(std::vector<fx::Target>& out) const {
+    out.clear();
+    for (size_t i = 0; i < cards_.size(); ++i) {
+        const Card& c = cards_[i];
+        const glm::quat q = orientationOf(c);
+        const glm::vec3 u = q * glm::vec3(1, 0, 0), v = q * glm::vec3(0, 1, 0);
+        out.push_back({c.body.pos + u * c.body.offset.x + v * c.body.offset.y, q * glm::vec3(0, 0, 1), u, v,
+                       c.body.half.x, c.body.half.y, static_cast<uint32_t>(i)});
+    }
 }
 
 void FloatingMode::enter() {
@@ -172,7 +189,7 @@ void FloatingMode::update(float dt, float time) {
     // Tasks waiting for a texture drift with the cards so they appear where expected.
     for (auto& t : tasks_) t.pos.z = std::min(t.pos.z + speed * dt * 10.0f, 0.0f);
 
-    ctx_.lights.update(dt, s());
+    updateLights(dt);
 }
 
 void FloatingMode::render() {

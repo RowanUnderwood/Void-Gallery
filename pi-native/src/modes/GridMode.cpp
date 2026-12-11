@@ -102,7 +102,30 @@ void GridMode::update(float dt, float) {
         layers_[i].z += move;
         if (layers_[i].z > 150.0f) recycle(i);
     }
-    ctx_.lights.update(dt, s());
+    updateLights(dt);
+}
+
+// Lights fly through a box around the camera's current position (index.html used the tunnel radius
+// around the origin, so they stayed behind while the camera wandered across the grid).
+fx::Bounds GridMode::fxBounds() const {
+    const auto& m = ctx_.cfg.cur();
+    const float size = static_cast<float>(m.imageSize);
+    fx::Bounds b;
+    b.box = true;
+    b.center = glm::vec2(ctx_.cam.pos);
+    b.half = {std::min(m.gridCols * size * 0.5f, size * 6.0f), std::min(m.gridRows * size * 0.5f, size * 6.0f)};
+    b.radius = std::min(b.half.x, b.half.y);
+    return b;
+}
+
+void GridMode::collectFxTargets(std::vector<fx::Target>& out) const {
+    out.clear();
+    for (const auto& l : layers_) {
+        for (const auto& t : l.tiles) {
+            out.push_back({glm::vec3(t.xy, l.z), {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, t.size.x * 0.5f, t.size.y * 0.5f,
+                           static_cast<uint32_t>(out.size())});
+        }
+    }
 }
 
 std::string GridMode::status() const {
@@ -111,7 +134,7 @@ std::string GridMode::status() const {
     char buf[160];
     std::snprintf(buf, sizeof(buf), "grid tiles %zu  pending %zu  camera %.0f, %.0f -> target %.0f, %.0f", tiles,
                   tasks_.size(), ctx_.cam.pos.x, ctx_.cam.pos.y, target_.x, target_.y);
-    return buf;
+    return std::string(buf) + "  lights " + ctx_.lights.pathSummary();
 }
 
 void GridMode::render() {

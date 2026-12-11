@@ -17,6 +17,12 @@ public:
     void render() override;
     size_t texturesNeeded() const override;
     int preferredTextureEdge() const override { return 512; }
+    fx::Bounds fxBounds() const override {
+        fx::Bounds b = Mode::fxBounds();
+        b.wallIsPictures = true;
+        return b;
+    }
+    std::string status() const override { return "tunnel  lights " + ctx_.lights.pathSummary(); }
 
 private:
     struct Task {

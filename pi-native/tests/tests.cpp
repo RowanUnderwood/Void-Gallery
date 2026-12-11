@@ -15,6 +15,7 @@
 #include "assets/VideoFrameUtil.h"
 #include "assets/VideoIndex.h"
 #include "config/Config.h"
+#include "fx/Paths.h"
 #include "modes/MakeWay.h"
 #include "modes/MazeGen.h"
 #include "modes/TunnelUv.h"
@@ -329,6 +330,91 @@ static void testVideoIndex() {
     fs::remove_all(root, ec);
 }
 
+static void testFxConfigRoundTrip() {
+    Config c;
+    json doc = json::parse(R"({"version": 2.2, "globals": {"fx": {"enabled": false, "chaos": 3.0,
+        "maxParticles": 99999999, "shadowRes": 300, "disabledModels": ["teapot"], "future": 1}}})");
+    c.apply(doc);
+    c.clampToPlatform();
+    CHECK(!c.globals.fx.enabled);
+    CHECK(c.globals.fx.chaos == 1.0);
+    CHECK(c.globals.fx.maxParticles == caps::kMaxParticles);
+    CHECK(c.globals.fx.shadowRes == std::min(512, caps::kMaxFxShadowRes));
+    const json out = c.toJson();
+    CHECK(out["globals"]["fx"]["future"] == 1);  // unknown keys preserved
+    CHECK(out["globals"]["fx"]["disabledModels"][0] == "teapot");
+    Config c2;
+    c2.apply(json::parse(R"({"version": 2.2})"));  // old configs (no fx block) keep the defaults
+    CHECK(c2.globals.fx.chaos == FxSettings{}.chaos);
+}
+
+// Every path keeps its light near the scene volume and eventually leaves through the camera end or
+// the sides (never gets stuck), for circle and box cross-sections.
+static void testLightPaths() {
+    for (int shape = 0; shape < 3; ++shape) {
+        fx::Bounds b;
+        if (shape == 1) {
+            b.box = true;
+            b.center = {300.0f, -120.0f};
+            b.half = {240.0f, 150.0f};
+            b.radius = 150.0f;
+        } else if (shape == 2) {
+            b.radius = 30.0f;  // small tunnel
+            b.wallIsPictures = true;
+        }
+        std::vector<fx::Target> targets;
+        targets.push_back({{b.center.x, b.center.y, -400.0f}, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 40.0f, 30.0f, 0});
+        fx::Scene sc;
+        sc.bounds = b;
+        sc.targets = &targets;
+        sc.camPos = glm::vec3(b.center, 0.0f);
+        for (int pi = 0; pi < static_cast<int>(fx::Path::Count); ++pi) {
+            for (float speed : {0.0f, 15.0f, 75.0f}) {
+                fx::PathParams p;
+                p.baseSpeed = speed;
+                std::vector<fx::LightActor> all(6);
+                for (int i = 0; i < 6; ++i) fx::spawnLight(all, i, fx::Path::Firefly, sc, p, true);
+                for (auto& l : all) l.pos.z = -900.0f;  // chase leaders must be far away
+                const fx::Path path = static_cast<fx::Path>(pi);
+                fx::spawnLight(all, 0, path, sc, p, false);
+                const float margin = std::max(60.0f, 0.5f * (b.box ? glm::length(b.half) : b.radius));
+                bool left = false;
+                for (int f = 0; f < 60 * 240 && !left; ++f) {
+                    for (int i = 1; i < 6; ++i)
+                        if (!fx::stepLight(all, i, 1.0f / 60, sc, p)) fx::spawnLight(all, i, fx::Path::Firefly, sc, p, false);
+                    if (!fx::stepLight(all, 0, 1.0f / 60, sc, p)) {
+                        left = true;
+                        break;
+                    }
+                    const auto& l = all[0];
+                    CHECK(std::isfinite(l.pos.x) && std::isfinite(l.pos.y) && std::isfinite(l.pos.z));
+                    if (b.outside(glm::vec2(l.pos)) > margin + 1.0f || l.pos.z > b.zExit + 1.0f) {
+                        std::fprintf(stderr, "path %s escaped (shape %d)\n", fx::pathName(path), shape);
+                        CHECK(false);
+                        break;
+                    }
+                }
+                // Stationary-speed classic lights never move; everything else must leave within 4 minutes.
+                if (!(speed == 0.0f && (path == fx::Path::Classic || path == fx::Path::Varied)) && !left) {
+                    std::fprintf(stderr, "path %s never left (shape %d, speed %.0f)\n", fx::pathName(path), shape, speed);
+                    CHECK(false);
+                }
+            }
+        }
+    }
+    // FX off: always the classic path, moving exactly like index.html (lightSpeed * 15 units / s).
+    fx::PathParams off;
+    off.enabled = false;
+    off.baseSpeed = 30.0f;
+    for (int i = 0; i < 100; ++i) CHECK(fx::choosePath(off) == fx::Path::Classic);
+    fx::Scene sc;
+    std::vector<fx::LightActor> one(1);
+    fx::spawnLight(one, 0, fx::Path::Classic, sc, off, true);
+    const float z = one[0].pos.z;
+    fx::stepLight(one, 0, 0.5f, sc, off);
+    CHECK(std::abs(one[0].pos.z - (z + 15.0f)) < 1e-3f);
+}
+
 int main() {
     testVideoTimeWindow();
     testLetterboxAndBlack();
@@ -340,6 +426,8 @@ int main() {
     testLineOfSight();
     testTunnelUv();
     testConfigRoundTrip();
+    testFxConfigRoundTrip();
+    testLightPaths();
     testDownscale();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);

@@ -374,6 +374,38 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
         a.lightsChanged |= comboStr("Light Color", m.lightColorMode, {"random", "white"});
     }
 
+    if (mode != "maze" && ImGui::CollapsingHeader("Light FX")) {
+        auto& fx = g.fx;
+        a.lightsChanged |= ImGui::Checkbox("Light FX (off = classic orbs)", &fx.enabled);
+        if (fx.enabled) {
+            sliderD("Chaos", fx.chaos, 0.0, 1.0, "%.2f");
+            ImGui::TextDisabled("Higher chaos = more lights get the effects below");
+            a.lightsChanged |= ImGui::Checkbox("Flight Paths", &fx.paths);
+            ImGui::SameLine();
+            a.lightsChanged |= ImGui::Checkbox("Models", &fx.models);
+            ImGui::SameLine();
+            ImGui::Checkbox("Particles", &fx.emitters);
+            ImGui::Checkbox("Light Flashes", &fx.flashes);
+            ImGui::SameLine();
+            ImGui::Checkbox("Picture Hits", &fx.impacts);
+            ImGui::SameLine();
+            ImGui::Checkbox("Bloom", &fx.bloom);
+            a.lightsChanged |= ImGui::Checkbox("Spotlights", &fx.spotlights);
+            if (fx.spotlights) {
+                ImGui::SameLine();
+                ImGui::Checkbox("Spotlight Shadows", &fx.shadows);
+            }
+            if (fx.impacts) sliderD("Max Picture Hits / min", fx.impactsPerMinute, 0.0, 10.0, "%.1f");
+            if (fx.emitters) sliderI("Max Particles", fx.maxParticles, 0, caps::kMaxParticles);
+            if (fx.spotlights && fx.shadows) {
+                sliderI("Shadowed Spotlights", fx.maxShadowedSpots, 0, caps::kMaxShadowedSpots);
+                std::vector<int> res;
+                for (int r = 256; r <= caps::kMaxFxShadowRes; r *= 2) res.push_back(r);
+                comboInt("Spotlight Shadow Res", fx.shadowRes, res);
+            }
+        }
+    }
+
     if (ImGui::CollapsingHeader(caps::kDesktop ? "Display & Quality" : "Raspberry Pi",
                                 pc.configMode ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
         bool q = false;  // any quality control touched -> preset becomes "custom"

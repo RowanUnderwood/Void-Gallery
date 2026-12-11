@@ -2,18 +2,20 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <glm/glm.hpp>
 
 #include "assets/AsyncLoader.h"
 #include "assets/TextureStreamer.h"
 #include "config/Config.h"
+#include "fx/FxTypes.h"
 #include "render/MathUtil.h"
+#include "modes/MovingLights.h"
 #include "render/Renderer.h"
 
 namespace it {
 
-class MovingLights;
 
 // Everything a mode needs from the app. Owned by App; modes keep a reference.
 struct ModeContext {
@@ -52,8 +54,27 @@ public:
     // Horizontal squeeze of the whole frame, 1 = none (maze "flip" regeneration transition).
     virtual float frameSquish() const { return 1.0f; }
 
+    // Light FX: the volume the moving lights fly through (default: the floating / tunnel cylinder).
+    virtual fx::Bounds fxBounds() const {
+        fx::Bounds b;
+        b.radius = static_cast<float>(ctx_.cfg.cur().tunnelRadius);
+        return b;
+    }
+
 protected:
     ModeSettings& s() { return ctx_.cfg.cur(); }
+    // Pictures the lights can bounce off / hit, refreshed once per update.
+    virtual void collectFxTargets(std::vector<fx::Target>& out) const { out.clear(); }
+    // Advances the moving lights (call at the end of update()).
+    void updateLights(float dt) {
+        collectFxTargets(fxTargets_);
+        fx::Scene sc;
+        sc.bounds = fxBounds();
+        sc.targets = &fxTargets_;
+        sc.camPos = ctx_.cam.pos;
+        ctx_.lights.update(dt, s(), ctx_.cfg.globals.fx, sc);
+    }
+    std::vector<fx::Target> fxTargets_;
     ModeContext& ctx_;
 };
 

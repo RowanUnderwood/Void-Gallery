@@ -171,6 +171,7 @@ add_library(itcore STATIC
   src/render/Renderer.cpp
   src/modes/CardBatch.cpp
   src/modes/MovingLights.cpp
+  src/fx/Paths.cpp
   src/modes/FloatingMode.cpp
   src/modes/MakeWay.cpp
   src/modes/FloatingPhysics.cpp

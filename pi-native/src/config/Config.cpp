@@ -101,6 +101,22 @@ void writePi(json& j, const PiSettings& p) {
     j["videoCropLetterbox"] = p.videoCropLetterbox;
 }
 
+#define IT_FX_FIELDS(X)                                                                                   \
+    X(enabled) X(chaos) X(models) X(paths) X(emitters) X(impacts) X(spotlights) X(shadows) X(flashes)     \
+    X(bloom) X(maxParticles) X(maxShadowedSpots) X(shadowRes) X(impactsPerMinute) X(disabledModels)
+
+void readFx(const json& j, FxSettings& f) {
+#define IT_READ_FX(name) readField(j, #name, f.name);
+    IT_FX_FIELDS(IT_READ_FX)
+#undef IT_READ_FX
+}
+
+void writeFx(json& j, const FxSettings& f) {
+#define IT_WRITE_FX(name) j[#name] = f.name;
+    IT_FX_FIELDS(IT_WRITE_FX)
+#undef IT_WRITE_FX
+}
+
 int clampOdd(int v, int lo, int hi) {
     v = std::clamp(v, lo, hi);
     if (v % 2 == 0) v = (v + 1 <= hi) ? v + 1 : v - 1;
@@ -175,6 +191,13 @@ Config::Config() {
         pi.textureMemoryMB = 4096;
         pi.qualityPreset = "ultra";  // tuned on an RTX 5090 @ 3840x2160; pick a lower preset for weaker GPUs
         applyQualityPreset(*this, pi.qualityPreset);
+    } else {
+        auto& fx = globals.fx;  // the Pi's "performance" defaults; the "quality" preset turns FX on
+        fx.enabled = false;
+        fx.maxParticles = 1500;
+        fx.maxShadowedSpots = 0;
+        fx.shadowRes = 512;
+        fx.bloom = false;
     }
 }
 
@@ -233,6 +256,7 @@ void Config::apply(const json& doc) {
         readField(*g, "availableTextures", globals.availableTextures);
         readField(*g, "imageFolders", globals.imageFolders);
         if (auto p = g->find("pi"); p != g->end() && p->is_object()) readPi(*p, globals.pi);
+        if (auto f = g->find("fx"); f != g->end() && f->is_object()) readFx(*f, globals.fx);
     }
     if (auto ms = doc.find("modes"); ms != doc.end() && ms->is_object()) {
         for (auto it = ms->begin(); it != ms->end(); ++it) {
@@ -268,6 +292,9 @@ json Config::toJson() const {
     json& p = g["pi"];
     if (!p.is_object()) p = json::object();
     writePi(p, globals.pi);
+    json& f = g["fx"];
+    if (!f.is_object()) f = json::object();
+    writeFx(f, globals.fx);
 
     json& ms = j["modes"];
     if (!ms.is_object()) ms = json::object();
@@ -332,6 +359,16 @@ void Config::clampToPlatform() {
     pi.videoMinLengthSec = std::clamp(pi.videoMinLengthSec, 0.0, 600.0);
     if (!caps::kVideo) pi.useVideoFolder = false;  // kept in the file, but this build can't decode video
     if (pi.useVideoFolder) pi.useLocalFolder = false;
+    auto& fx = globals.fx;
+    fx.chaos = std::clamp(fx.chaos, 0.0, 1.0);
+    fx.maxParticles = std::clamp(fx.maxParticles, 0, caps::kMaxParticles);
+    fx.maxShadowedSpots = std::clamp(fx.maxShadowedSpots, 0, caps::kMaxShadowedSpots);
+    {
+        int res = 256;  // power of two in [256, kMaxFxShadowRes]
+        while (res < fx.shadowRes && res < caps::kMaxFxShadowRes) res *= 2;
+        fx.shadowRes = res;
+    }
+    fx.impactsPerMinute = std::clamp(fx.impactsPerMinute, 0.0, 30.0);
     if (globals.quality != "full" && globals.quality != "half" && globals.quality != "quarter")
         globals.quality = "quarter";
     globals.serverStart = std::max(1, globals.serverStart);

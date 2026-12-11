@@ -42,7 +42,7 @@ void CardBatch::draw(ModeContext& ctx) {
         float range[caps::kShaderLights];
         for (int i = 0; i < n; ++i) {
             pos[i] = lights[idx[i]].pos;
-            col[i] = lights[idx[i]].linear * intensity;
+            col[i] = lights[idx[i]].linear * (intensity * lights[idx[i]].power);
             range[i] = MovingLights::kRange;
         }
         sh.set("uNumLights", n);

@@ -23,6 +23,9 @@ public:
     int preferredTextureEdge() const override { return 1024; }
     std::string status() const override;
 
+protected:
+    void collectFxTargets(std::vector<fx::Target>& out) const override;
+
 private:
     struct Task {
         glm::vec3 pos;
@@ -42,6 +45,7 @@ private:
     bool spawnSpotFree(const glm::vec3& p) const;
     void processSpawns();
     void removeCard(size_t i);
+    glm::quat orientationOf(const Card& c) const;
     std::string collisions() const;
 
     std::vector<Task> tasks_;
