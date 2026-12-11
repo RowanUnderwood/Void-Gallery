@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -73,7 +75,72 @@ protected:
         sc.targets = &fxTargets_;
         sc.camPos = ctx_.cam.pos;
         ctx_.lights.update(dt, s(), ctx_.cfg.globals.fx, sc);
+        // Rare picture hits: knock the picture spinning out of the scene, or burn it up.
+        const auto& fx = ctx_.cfg.globals.fx;
+        auto hits = ctx_.lights.effects().takeHits();
+        testHit(dt, hits);
+        for (const auto& h : hits) {
+            if (!fx.enabled || !fx.impacts || !ctx_.lights.impactReady() || frand() > 0.6f) continue;
+            const float pBurn = h.cause == fx::Emitter::Lightning ? 0.6f : h.cause == fx::Emitter::Fireworks ? 0.5f : 0.3f;
+            const bool burn = frand() < pBurn;
+            if (!fxHit(h, burn)) continue;
+            ctx_.lights.consumeImpact();
+            ++fx::impactCount();
+            std::printf("[fx] %s: %s by %s\n", name(), burn ? "burn" : "knocked out", fx::emitterName(h.cause));
+            if (burn) {
+                ctx_.lights.effects().fireBurst(h.pos, 8.0f, 40);
+                if (fx.flashes) ctx_.lights.effects().addFlash(h.pos, glm::vec3(1.0f, 0.55f, 0.15f), 3.0f, 0.6f);
+            } else {
+                ctx_.lights.effects().burst(h.pos, glm::vec3(1.0f, 0.8f, 0.4f), 30, 50.0f, 0.8f);
+                if (fx.flashes) ctx_.lights.effects().addFlash(h.pos, glm::vec3(1.0f, 0.9f, 0.7f), 3.0f, 0.15f);
+            }
+        }
     }
+    // Test hook (IT_FX_TEST=burn|knock): every 4 s, hit the picture nearest a point ahead of the camera
+    // so the effects can be checked in screenshots. Bypasses chance, not the impact settings.
+    void testHit(float dt, std::vector<fx::Hit>& hits) {
+        static const char* mode = std::getenv("IT_FX_TEST");
+        if (!mode) return;
+        testTimer_ += dt;
+        if (testTimer_ < 4.0f) return;
+        testTimer_ = 0.0f;
+        const glm::vec3 at = ctx_.cam.pos + glm::vec3(0.0f, 0.0f, -140.0f);
+        fx::Hit h;
+        h.cause = std::string(mode) == "burn" ? fx::Emitter::Lightning : fx::Emitter::Blaster;
+        h.dir = {0, 0, -1};
+        float best = 1e30f;
+        for (int i = 0; i < static_cast<int>(fxTargets_.size()); ++i) {
+            const float d = glm::length(fxTargets_[i].center - at);
+            if (d < best) {
+                best = d;
+                h.target = i;
+                h.targetId = fxTargets_[i].id;
+                h.pos = fxTargets_[i].center;
+            }
+        }
+        if (h.target < 0) {  // tunnel: a point on the wall
+            const fx::Bounds b = fxBounds();
+            h.pos = glm::vec3(b.center + glm::vec2(0.0f, b.radius), at.z);
+        }
+        const bool burn = h.cause == fx::Emitter::Lightning;
+        if (fxHit(h, burn)) {
+            ++fx::impactCount();
+            std::printf("[fx] test %s\n", burn ? "burn" : "knock");
+            if (burn) ctx_.lights.effects().fireBurst(h.pos, 8.0f, 40);
+        }
+        (void)hits;
+    }
+    float testTimer_ = 0.0f;
+
+    // A projectile hit a picture and the rate limiter allows an effect: knock it out of the scene
+    // (burn = false) or set it on fire in place (burn = true). Returns false if nothing was hit.
+    virtual bool fxHit(const fx::Hit& h, bool burn) { return false; }
+    // Flames on a burning picture (call each update while it burns).
+    void burnFlames(const glm::vec3& center, float radius, float dt) {
+        const int n = static_cast<int>(35.0f * dt + frand());
+        if (n > 0) ctx_.lights.effects().fireBurst(center, radius, n);
+    }
+    static constexpr float kBurnSeconds = 2.2f;
     std::vector<fx::Target> fxTargets_;
     ModeContext& ctx_;
 };

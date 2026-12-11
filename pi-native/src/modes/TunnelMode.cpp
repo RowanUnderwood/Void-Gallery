@@ -42,7 +42,49 @@ void TunnelMode::enter() {
         for (int c = 0; c < cols_; ++c) tasks_.push_back({c, -(r * rowHeight_)});
 }
 
+// Tile centre in world space (the segment mesh is centred on (0, -radius, 0) before rotation).
+glm::vec3 TunnelMode::tileCenter(const Tile& t) const {
+    const float th = t.col * segmentAngle_ + kPi / 2.0f;
+    const float r = static_cast<float>(ctx_.cfg.cur().tunnelRadius);
+    return {r * std::sin(th), -r * std::cos(th), t.z};
+}
+
+bool TunnelMode::fxHit(const fx::Hit& h, bool burn) {
+    // Tunnel hits land on the wall: find the tile there.
+    int best = -1;
+    float bestD = static_cast<float>(s().imageSize);
+    for (int i = 0; i < static_cast<int>(tiles_.size()); ++i) {
+        const float d = glm::length(tileCenter(tiles_[i]) - h.pos);
+        if (d < bestD && tiles_[i].burn < 0.0f) {
+            bestD = d;
+            best = i;
+        }
+    }
+    if (best < 0) return false;
+    Tile& t = tiles_[best];
+    if (burn) {
+        t.burn = 0.0f;
+        return true;
+    }
+    fx::Debris d;
+    d.mesh = &segment_;
+    d.uv = t.uv;
+    d.pivot = glm::vec3(0.0f, -static_cast<float>(s().tunnelRadius), 0.0f);
+    d.pos = tileCenter(t);
+    d.orient = glm::angleAxis(t.col * segmentAngle_ + kPi / 2.0f, glm::vec3(0, 0, 1));
+    d.tex = t.tex;
+    // Knocked inward, off the wall.
+    const glm::vec3 inward = -glm::normalize(glm::vec3(d.pos.x, d.pos.y, 0.0f));
+    debris_.launch(std::move(d), glm::vec3(0.0f, 0.0f, static_cast<float>(s().cameraSpeed) * 30.0f),
+                   glm::normalize(inward + h.dir * 0.5f));
+    tasks_.push_back({t.col, t.z});
+    tiles_[best] = std::move(tiles_.back());
+    tiles_.pop_back();
+    return true;
+}
+
 void TunnelMode::exit() {
+    debris_.clear();
     tasks_.clear();
     tiles_.clear();
     segment_.release();
@@ -83,6 +125,16 @@ void TunnelMode::update(float dt, float time) {
     for (size_t i = 0; i < tiles_.size();) {
         Tile& t = tiles_[i];
         t.z += move;
+        if (t.burn >= 0.0f) {
+            t.burn += dt / kBurnSeconds;
+            burnFlames(tileCenter(t), static_cast<float>(s().imageSize) * 0.35f, dt);
+            if (t.burn >= 1.0f) {  // burnt away: a fresh image takes the slot
+                tasks_.push_back({t.col, t.z});
+                tiles_[i] = std::move(tiles_.back());
+                tiles_.pop_back();
+                continue;
+            }
+        }
         if (t.z > recycleZ) {
             // Recycle into the far end of the tunnel with a fresh image.
             tasks_.push_back({t.col, t.z - totalDepth_ - move});
@@ -98,6 +150,7 @@ void TunnelMode::update(float dt, float time) {
         if (t.z > recycleZ) t.z -= totalDepth_;
     }
 
+    debris_.update(dt);
     updateLights(dt);
 }
 
@@ -108,8 +161,9 @@ void TunnelMode::render() {
     for (const auto& t : tiles_) {
         glm::mat4 m = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, t.z});
         m = glm::rotate(m, t.col * segmentAngle_ + kPi / 2.0f, {0.0f, 0.0f, 1.0f});
-        batch_.add(&segment_, m, t.uv, t.tex.get(), view, opacity);
+        batch_.add(&segment_, m, t.uv, t.tex.get(), view, opacity, t.burn);
     }
+    debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);
     ctx_.lights.draw(ctx_);
 }

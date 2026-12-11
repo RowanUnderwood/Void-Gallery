@@ -20,7 +20,7 @@ public:
         blended_.clear();
     }
     void add(const gl::Mesh* mesh, const glm::mat4& model, const glm::mat3& uvXform, const GpuTexture* tex,
-             const glm::mat4& view, float opacity);
+             const glm::mat4& view, float opacity, float burn = -1.0f);
     void draw(ModeContext& ctx);
 
 private:
@@ -30,6 +30,7 @@ private:
         glm::mat3 uv;
         const GpuTexture* tex;
         float depth;
+        float burn;  // < 0: intact; 0..1: burning away (Light FX)
     };
     std::vector<Item> opaque_;
     std::vector<Item> blended_;

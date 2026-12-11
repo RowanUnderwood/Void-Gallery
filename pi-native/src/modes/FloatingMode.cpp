@@ -32,11 +32,32 @@ void FloatingMode::collectFxTargets(std::vector<fx::Target>& out) const {
     out.clear();
     for (size_t i = 0; i < cards_.size(); ++i) {
         const Card& c = cards_[i];
+        if (c.burn >= 0.0f) continue;
         const glm::quat q = orientationOf(c);
         const glm::vec3 u = q * glm::vec3(1, 0, 0), v = q * glm::vec3(0, 1, 0);
         out.push_back({c.body.pos + u * c.body.offset.x + v * c.body.offset.y, q * glm::vec3(0, 0, 1), u, v,
                        c.body.half.x, c.body.half.y, static_cast<uint32_t>(i)});
     }
+}
+
+bool FloatingMode::fxHit(const fx::Hit& h, bool burn) {
+    if (h.target < 0 || h.targetId >= cards_.size()) return false;
+    Card& c = cards_[h.targetId];
+    if (c.burn >= 0.0f) return false;
+    if (burn) {
+        c.burn = 0.0f;
+        return true;
+    }
+    fx::Debris d;
+    d.mesh = &ctx_.gfx.quad;
+    d.pos = c.body.pos;
+    d.orient = orientationOf(c);
+    d.scale = glm::vec3(c.size, 1.0f);
+    d.tex = c.tex;
+    debris_.launch(std::move(d), glm::vec3(0.0f, 0.0f, c.body.cruise), h.dir);
+    removeCard(h.targetId);
+    queueSpawn(false);
+    return true;
 }
 
 void FloatingMode::enter() {
@@ -52,6 +73,7 @@ void FloatingMode::enter() {
 }
 
 void FloatingMode::exit() {
+    debris_.clear();
     tasks_.clear();
     cards_.clear();
     physics_.reset();
@@ -179,7 +201,11 @@ void FloatingMode::update(float dt, float time) {
             if (!s().noRotation) c.rot += c.rotSpeed * dt;
             else c.rot = glm::vec3(0.0f);
         }
-        if (c.body.pos.z > 50.0f) {
+        if (c.burn >= 0.0f) {
+            c.burn += dt / kBurnSeconds;
+            burnFlames(c.body.pos, std::min(c.size.x, c.size.y) * 0.35f, dt);
+        }
+        if (c.body.pos.z > 50.0f || c.burn >= 1.0f) {
             removeCard(i);
             queueSpawn(false);
         } else {
@@ -189,6 +215,7 @@ void FloatingMode::update(float dt, float time) {
     // Tasks waiting for a texture drift with the cards so they appear where expected.
     for (auto& t : tasks_) t.pos.z = std::min(t.pos.z + speed * dt * 10.0f, 0.0f);
 
+    debris_.update(dt);
     updateLights(dt);
 }
 
@@ -202,8 +229,9 @@ void FloatingMode::render() {
         if (physics) m *= glm::mat4_cast(c.orient);
         else if (c.rot != glm::vec3(0.0f)) m *= glm::mat4_cast(quatXYZ(c.rot.x, c.rot.y, c.rot.z));
         m = glm::scale(m, glm::vec3(c.size, 1.0f));
-        batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), c.tex.get(), view, opacity);
+        batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), c.tex.get(), view, opacity, c.burn);
     }
+    debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);
     ctx_.lights.draw(ctx_);
 }

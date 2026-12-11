@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "fx/Debris.h"
 #include "modes/CardBatch.h"
 #include "modes/FloatingPhysics.h"
 #include "modes/MakeWay.h"
@@ -25,6 +26,7 @@ public:
 
 protected:
     void collectFxTargets(std::vector<fx::Target>& out) const override;
+    bool fxHit(const fx::Hit& h, bool burn) override;
 
 private:
     struct Task {
@@ -40,6 +42,7 @@ private:
         glm::quat orient{1, 0, 0, 0};  // physics orientation
         float velocity = 1.0f;         // per-card speed factor (index.html: 1.0 .. 1.5)
         uint32_t physId = UINT32_MAX;
+        float burn = -1.0f;            // Light FX: burning away (0..1)
     };
     void queueSpawn(bool randomZ);
     bool spawnSpotFree(const glm::vec3& p) const;
@@ -57,6 +60,7 @@ private:
     int lastContacts_ = 0;
     float solverMs_ = 0.0f;
     CardBatch batch_;
+    fx::DebrisField debris_;
 };
 
 }  // namespace it

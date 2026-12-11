@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "fx/Debris.h"
 #include "modes/CardBatch.h"
 #include "modes/Mode.h"
 
@@ -22,12 +23,14 @@ public:
 
 protected:
     void collectFxTargets(std::vector<fx::Target>& out) const override;
+    bool fxHit(const fx::Hit& h, bool burn) override;
 
 private:
     struct Tile {
         TexRef tex;
         glm::vec2 xy;
         glm::vec2 size;
+        float burn = -1.0f;  // Light FX: burning away (0..1)
     };
     struct Layer {
         float z = 0;
@@ -48,6 +51,7 @@ private:
     glm::vec2 target_{0.0f};
     int targetC_ = 0, targetR_ = 0;
     CardBatch batch_;
+    fx::DebrisField debris_;
 };
 
 }  // namespace it

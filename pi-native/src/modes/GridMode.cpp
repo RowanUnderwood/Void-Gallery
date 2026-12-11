@@ -39,6 +39,7 @@ void GridMode::enter() {
 }
 
 void GridMode::exit() {
+    debris_.clear();
     layers_.clear();
     tasks_.clear();
 }
@@ -100,8 +101,24 @@ void GridMode::update(float dt, float) {
     cam.pos.y += (look.y - cam.pos.y) * dt * (speed * 0.5f);
     for (int i = 0; i < static_cast<int>(layers_.size()); ++i) {
         layers_[i].z += move;
+        auto& tiles = layers_[i].tiles;
+        for (size_t k = 0; k < tiles.size();) {
+            Tile& t = tiles[k];
+            if (t.burn >= 0.0f) {
+                t.burn += dt / kBurnSeconds;
+                burnFlames(glm::vec3(t.xy, layers_[i].z), std::min(t.size.x, t.size.y) * 0.35f, dt);
+                if (t.burn >= 1.0f) {  // burnt away: a fresh image takes the slot
+                    tasks_.push_back({i, t.xy});
+                    tiles[k] = std::move(tiles.back());
+                    tiles.pop_back();
+                    continue;
+                }
+            }
+            ++k;
+        }
         if (layers_[i].z > 150.0f) recycle(i);
     }
+    debris_.update(dt);
     updateLights(dt);
 }
 
@@ -120,12 +137,38 @@ fx::Bounds GridMode::fxBounds() const {
 
 void GridMode::collectFxTargets(std::vector<fx::Target>& out) const {
     out.clear();
-    for (const auto& l : layers_) {
-        for (const auto& t : l.tiles) {
+    for (size_t li = 0; li < layers_.size(); ++li) {
+        const auto& l = layers_[li];
+        for (size_t ti = 0; ti < l.tiles.size(); ++ti) {
+            const auto& t = l.tiles[ti];
+            if (t.burn >= 0.0f) continue;
             out.push_back({glm::vec3(t.xy, l.z), {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, t.size.x * 0.5f, t.size.y * 0.5f,
-                           static_cast<uint32_t>(out.size())});
+                           static_cast<uint32_t>(li << 16 | ti)});
         }
     }
+}
+
+bool GridMode::fxHit(const fx::Hit& h, bool burn) {
+    if (h.target < 0) return false;
+    const size_t li = h.targetId >> 16, ti = h.targetId & 0xffff;
+    if (li >= layers_.size() || ti >= layers_[li].tiles.size()) return false;
+    Layer& layer = layers_[li];
+    Tile& t = layer.tiles[ti];
+    if (t.burn >= 0.0f) return false;
+    if (burn) {
+        t.burn = 0.0f;
+        return true;
+    }
+    fx::Debris d;
+    d.mesh = &ctx_.gfx.quad;
+    d.pos = glm::vec3(t.xy, layer.z);
+    d.scale = glm::vec3(t.size, 1.0f);
+    d.tex = t.tex;
+    debris_.launch(std::move(d), glm::vec3(0.0f, 0.0f, static_cast<float>(s().cameraSpeed) * 100.0f), h.dir);
+    tasks_.push_back({static_cast<int>(li), t.xy});
+    layer.tiles[ti] = std::move(layer.tiles.back());
+    layer.tiles.pop_back();
+    return true;
 }
 
 std::string GridMode::status() const {
@@ -152,9 +195,10 @@ void GridMode::render() {
             if (std::abs(t.xy.x - ctx_.cam.pos.x) > halfW || std::abs(t.xy.y - ctx_.cam.pos.y) > halfH) continue;
             glm::mat4 m = glm::translate(glm::mat4(1.0f), {t.xy, l.z});
             m = glm::scale(m, glm::vec3(t.size, 1.0f));
-            batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), t.tex.get(), view, opacity);
+            batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), t.tex.get(), view, opacity, t.burn);
         }
     }
+    debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);
     ctx_.lights.draw(ctx_);
 }

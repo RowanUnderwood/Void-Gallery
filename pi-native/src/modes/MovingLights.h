@@ -51,6 +51,10 @@ public:
 
     const std::vector<Light>& lights() const { return lights_; }
     fx::Effects& effects() { return effects_; }
+
+    // Picture hits are rate-limited (FxSettings::impactsPerMinute): a token refills over time.
+    bool impactReady() const { return impactTokens_ >= 1.0f; }
+    void consumeImpact() { impactTokens_ = 0.0f; }
     static constexpr float kRange = 600.0f;  // PointLight distance in index.html
 
     // Count of lights per path (status line).
@@ -66,7 +70,8 @@ private:
     std::vector<ShadeLight> shade_;
     fx::Effects effects_;
     mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
-    int pending_ = 0;  // lights still to spawn (setup() before the scene exists)
+    int pending_ = 0;
+    float impactTokens_ = 0.0f;  // lights still to spawn (setup() before the scene exists)
     bool randomColor_ = false;
 };
 

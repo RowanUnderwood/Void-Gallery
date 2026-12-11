@@ -20,6 +20,9 @@ enum class Emitter : uint8_t {
 };
 const char* emitterName(Emitter e);
 
+// Picture hits that took effect (spin-outs + burns) since startup; for logs and the --shot test hook.
+int& impactCount();
+
 // A brief extra point light (muzzle flash, lightning strike, firework burst).
 struct Flash {
     glm::vec3 pos;

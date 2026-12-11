@@ -60,6 +60,7 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
         l.prevPos = l.pos;
     }
     effects_.update(dt, lights_, scene, fx);
+    impactTokens_ = std::min(1.0f, impactTokens_ + dt * static_cast<float>(fx.impactsPerMinute) / 60.0f);
 
     shade_.clear();
     for (const auto& l : lights_) shade_.push_back({l.pos, l.linear * l.power, 1.0f});

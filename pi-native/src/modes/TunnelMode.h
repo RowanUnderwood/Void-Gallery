@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "fx/Debris.h"
 #include "modes/CardBatch.h"
 #include "modes/Mode.h"
 
@@ -24,6 +25,9 @@ public:
     }
     std::string status() const override { return "tunnel  lights " + ctx_.lights.pathSummary(); }
 
+protected:
+    bool fxHit(const fx::Hit& h, bool burn) override;
+
 private:
     struct Task {
         int col;
@@ -34,7 +38,9 @@ private:
         int col;
         float z;
         glm::mat3 uv;
+        float burn = -1.0f;  // Light FX: burning away (0..1)
     };
+    glm::vec3 tileCenter(const Tile& t) const;
     void processSpawns();
     int columnsFor(float radius, float imageSize) const;
 
@@ -44,6 +50,7 @@ private:
     std::vector<Task> tasks_;
     std::vector<Tile> tiles_;
     CardBatch batch_;
+    fx::DebrisField debris_;
 };
 
 }  // namespace it

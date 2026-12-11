@@ -57,14 +57,30 @@ uniform float uLightRange[8];
 uniform float uFogDensity;
 uniform float uOpacity;
 uniform float uAlphaCut;
+uniform float uBurn;       // Light FX: < 0 intact, 0..1 burning away
 in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
 in float vFogDepth;
 out vec4 fragColor;
+float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), u.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), u.x), u.y);
+}
 void main() {
   vec4 tex = texture(uTex, vUv);
   float a = tex.a * uOpacity;
+  vec3 burnGlow = vec3(0.0);
+  if (uBurn >= 0.0) {
+    float n = vnoise(vUv * 6.0) * 0.6 + vnoise(vUv * 17.0) * 0.3 + vnoise(vUv * 41.0) * 0.1;
+    float edge = uBurn * 1.2 - 0.1;
+    if (n < edge) discard;
+    float d = n - edge;
+    burnGlow = vec3(1.0, 0.45, 0.08) * (1.0 - smoothstep(0.0, 0.06, d)) * 1.6;
+    tex.rgb *= mix(0.15, 1.0, smoothstep(0.03, 0.2, d));  // charred band behind the glowing edge
+  }
   if (a < uAlphaCut) discard;
   vec3 n = normalize(vNormal);
   if (!gl_FrontFacing) n = -n;
@@ -75,7 +91,7 @@ void main() {
     float d = length(L);
     irr += uLightColor[i] * distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
   }
-  vec3 c = linearToSrgb(tex.rgb * irr / PI);
+  vec3 c = linearToSrgb(tex.rgb * irr / PI) + burnGlow;
   fragColor = vec4(applyFog(c, uFogDensity, vFogDepth), a);
 }
 )";

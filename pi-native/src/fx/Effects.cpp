@@ -40,6 +40,11 @@ EmitPoint socketOf(const LightActor& l) {
 
 }  // namespace
 
+int& impactCount() {
+    static int n = 0;
+    return n;
+}
+
 const char* emitterName(Emitter e) {
     static const char* names[] = {"none",  "fire",    "smoke",    "sparks",  "lightning", "blaster", "fireworks",
                                   "steam", "exhaust", "comet",    "sparkles", "bubbles",  "embers"};

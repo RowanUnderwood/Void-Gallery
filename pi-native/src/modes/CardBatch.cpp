@@ -8,11 +8,11 @@
 namespace it {
 
 void CardBatch::add(const gl::Mesh* mesh, const glm::mat4& model, const glm::mat3& uvXform, const GpuTexture* tex,
-                    const glm::mat4& view, float opacity) {
+                    const glm::mat4& view, float opacity, float burn) {
     const float depth = -(view * model[3]).z;
     if (depth < -100.0f) return;  // well behind the camera
-    Item it{mesh, model, uvXform, tex, depth};
-    if (tex->hasAlpha || opacity < 0.999f) blended_.push_back(it);
+    Item it{mesh, model, uvXform, tex, depth, burn};
+    if (tex->hasAlpha || opacity < 0.999f || burn >= 0.0f) blended_.push_back(it);
     else opaque_.push_back(it);
 }
 
@@ -35,6 +35,8 @@ void CardBatch::draw(ModeContext& ctx) {
     const float intensity = static_cast<float>(s.lightIntensity);
     const int maxLights = std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw);
 
+    float curBurn = -1.0f;
+    sh.set("uBurn", curBurn);
     auto drawItem = [&](const Item& it) {
         int idx[caps::kMaxLightsPerDraw];
         const int n = ctx.lights.nearest(glm::vec3(it.model[3]), maxLights, idx);
@@ -50,6 +52,10 @@ void CardBatch::draw(ModeContext& ctx) {
             sh.setArray("uLightPos", pos, n);
             sh.setArray("uLightColor", col, n);
             sh.setArray("uLightRange", range, n);
+        }
+        if (it.burn != curBurn) {
+            curBurn = it.burn;
+            sh.set("uBurn", curBurn);
         }
         sh.set("uModel", it.model);
         sh.set("uUvXform", it.uv);

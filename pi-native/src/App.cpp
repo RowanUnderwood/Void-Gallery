@@ -1078,7 +1078,14 @@ void App::frame() {
 
     gpuTimer_->end();
     const float cpuMs = static_cast<float>(seconds(SDL_GetPerformanceCounter() - start) * 1000.0);
-    if (!opts_.shotPath.empty() && readySince_ >= 0 && time_ - readySince_ > opts_.shotDelay) saveShot();
+    if (!opts_.shotPath.empty() && readySince_ >= 0) {
+        // Test hook: IT_SHOT_AFTER_HIT=1 waits for the first Light FX picture hit instead.
+        static const bool afterHit = std::getenv("IT_SHOT_AFTER_HIT") != nullptr;
+        static float hitAt = -1.0f;
+        if (afterHit && hitAt < 0.0f && fx::impactCount() > 0) hitAt = time_;
+        if (afterHit ? (hitAt >= 0.0f && time_ - hitAt > opts_.shotDelay) : (time_ - readySince_ > opts_.shotDelay))
+            saveShot();
+    }
 #if defined(IT_DESKTOP_GL)
     pacer_.beforeSwap();
 #else
