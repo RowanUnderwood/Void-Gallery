@@ -31,7 +31,7 @@ void CardBatch::draw(ModeContext& ctx) {
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_CULL_FACE);  // cards are double-sided
 
-    const auto& lights = ctx.lights.lights();
+    const auto& lights = ctx.lights.shade();
     const float intensity = static_cast<float>(s.lightIntensity);
     const int maxLights = std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw);
 
@@ -42,7 +42,7 @@ void CardBatch::draw(ModeContext& ctx) {
         float range[caps::kShaderLights];
         for (int i = 0; i < n; ++i) {
             pos[i] = lights[idx[i]].pos;
-            col[i] = lights[idx[i]].linear * (intensity * lights[idx[i]].power);
+            col[i] = lights[idx[i]].color * intensity;
             range[i] = MovingLights::kRange;
         }
         sh.set("uNumLights", n);

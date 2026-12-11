@@ -37,6 +37,7 @@ void MovingLights::spawn(int i, const ModeSettings& s, const FxSettings& fx, con
     Light& l = lights_[i];
     l.srgb = randomColor_ ? hslToRgb(frand(), 1.0f, 0.5f) : glm::vec3(1.0f);
     pickModel(l, fx);
+    effects_.assign(l, fx);
     l.linear = srgbToLinear(l.srgb);
     l.prevPos = l.pos;
     l.heading = glm::vec3(0, 0, 1);
@@ -57,6 +58,14 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
         l.power = std::min(1.0f, l.age / kFadeIn);
         if (l.model >= 0) orient(l, dt, scene);
         l.prevPos = l.pos;
+    }
+    effects_.update(dt, lights_, scene, fx);
+
+    shade_.clear();
+    for (const auto& l : lights_) shade_.push_back({l.pos, l.linear * l.power, 1.0f});
+    for (const auto& f : effects_.flashes()) {
+        const float t = f.life / f.maxLife;  // bright at once, then fades
+        shade_.push_back({f.pos, f.linear * (f.power * t), 4.0f});
     }
 }
 
@@ -158,8 +167,8 @@ void MovingLights::draw(ModeContext& ctx) const {
             int n = 0;
             for (int k = 0; k < found && n < maxLights; ++k) {
                 if (idx[k] == static_cast<int>(li)) continue;
-                pos[n] = lights_[idx[k]].pos;
-                col[n] = lights_[idx[k]].linear * (intensity * lights_[idx[k]].power);
+                pos[n] = shade_[idx[k]].pos;
+                col[n] = shade_[idx[k]].color * intensity;
                 range[n] = kRange;
                 ++n;
             }
@@ -182,20 +191,23 @@ void MovingLights::draw(ModeContext& ctx) const {
         if (l.power < 1.0f) m = glm::scale(m, glm::vec3(l.power));
         gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity);
     }
+    const_cast<fx::Effects&>(effects_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity);
 }
 
 int MovingLights::nearest(const glm::vec3& p, int maxN, int* out) const {
-    struct Cand { float d2; int i; };
-    Cand c[caps::kMaxLightCount];
+    struct Cand { float key; int i; };
+    constexpr int kMax = caps::kMaxLightCount + 8;  // lights + flashes
+    Cand c[kMax];
     int n = 0;
-    for (int i = 0; i < static_cast<int>(lights_.size()) && n < caps::kMaxLightCount; ++i) {
-        if (lights_[i].power <= 0.0f) continue;
-        const glm::vec3 d = lights_[i].pos - p;
+    for (int i = 0; i < static_cast<int>(shade_.size()) && n < kMax; ++i) {
+        const auto& l = shade_[i];
+        if (l.color.x + l.color.y + l.color.z <= 0.0f) continue;
+        const glm::vec3 d = l.pos - p;
         const float d2 = glm::dot(d, d);
-        if (d2 < kRange * kRange) c[n++] = {d2, i};
+        if (d2 < kRange * kRange) c[n++] = {d2 / l.priority, i};
     }
     const int k = std::min(n, maxN);
-    std::partial_sort(c, c + k, c + n, [](const Cand& a, const Cand& b) { return a.d2 < b.d2; });
+    std::partial_sort(c, c + k, c + n, [](const Cand& a, const Cand& b) { return a.key < b.key; });
     for (int i = 0; i < k; ++i) out[i] = c[i].i;
     return k;
 }
@@ -211,6 +223,14 @@ std::string MovingLights::pathSummary() const {
         out += ':';
         out += std::to_string(counts[i]);
     }
+    int models = 0, emitters = 0;
+    for (const auto& l : lights_) {
+        models += l.model >= 0;
+        emitters += l.emitter != 0;
+    }
+    out += "  models " + std::to_string(models) + "  emitters " + std::to_string(emitters) + "  particles " +
+           std::to_string(effects_.particleCount()) + "  shots " + std::to_string(effects_.projectileCount()) +
+           "  flashes " + std::to_string(effects_.flashes().size());
     return out;
 }
 

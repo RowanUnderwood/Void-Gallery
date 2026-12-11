@@ -11,6 +11,7 @@ struct Renderer {
     gl::Shader maze;
     gl::Shader unlit;
     gl::Shader prop;      // light models (fx)
+    gl::Shader particle;  // fx particles
     gl::Shader depth;
     gl::Shader mazeDepth;
     gl::Shader present;

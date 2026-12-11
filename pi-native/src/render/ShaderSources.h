@@ -138,6 +138,57 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- particle
+// Instanced billboards (fx/Particles.cpp). Sparks and tracers stretch along their screen velocity.
+inline const char* kParticleVS = R"(#version 300 es
+layout(location = 0) in vec2 aCorner;      // -0.5 .. 0.5
+layout(location = 1) in vec4 iPosSize;
+layout(location = 2) in vec4 iColor;
+layout(location = 3) in vec4 iVelStretch;
+layout(location = 4) in vec4 iExtra;       // x: sprite index
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uSprites;
+out vec2 vUv;
+out vec4 vColor;
+out float vFogDepth;
+void main() {
+  vec4 c = uView * vec4(iPosSize.xyz, 1.0);
+  float size = iPosSize.w;
+  vec2 off = aCorner * size;
+  if (iVelStretch.w > 0.0) {
+    vec3 v = mat3(uView) * iVelStretch.xyz;
+    float len = length(v.xy);
+    if (len > 1e-3) {
+      vec2 dir = v.xy / len;
+      vec2 perp = vec2(-dir.y, dir.x);
+      off = perp * aCorner.x * size + dir * aCorner.y * (size + len * iVelStretch.w);
+    }
+  }
+  c.xy += off;
+  vUv = vec2((aCorner.x + 0.5 + iExtra.x) / uSprites, aCorner.y + 0.5);
+  vColor = iColor;
+  vFogDepth = -c.z;
+  gl_Position = uProj * c;
+}
+)";
+
+inline const char* kParticleFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+uniform sampler2D uTex;
+uniform int uAdditive;
+uniform float uFogDensity;
+in vec2 vUv;
+in vec4 vColor;
+in float vFogDepth;
+out vec4 fragColor;
+void main() {
+  float a = texture(uTex, vUv).a * vColor.a;
+  float f = clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0);
+  if (uAdditive == 1) fragColor = vec4(vColor.rgb * a * (1.0 - f), 0.0);
+  else fragColor = vec4(mix(vColor.rgb, vec3(0.0), f), a);
+}
+)";
+
 // ----------------------------------------------------------------------------- maze
 // Walls / floor / ceiling / frames / paintings: Lambert + optional normal map. Specular is either a
 // faint fixed Blinn-Phong lobe or, with a roughness map (desktop), a normalised Blinn-Phong lobe whose

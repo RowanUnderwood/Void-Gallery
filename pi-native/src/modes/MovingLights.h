@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 
+#include "fx/Effects.h"
 #include "fx/FxTypes.h"
 #include "fx/LightActor.h"
 #include "render/Gl.h"
@@ -29,16 +30,27 @@ public:
     void setup(const ModeSettings& s);
     void clear() {
         lights_.clear();
+        shade_.clear();
+        effects_.clear();
         pending_ = 0;
     }
     void update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene);
     // Draws the orbs and light models.
     void draw(ModeContext& ctx) const;
 
-    // Indices of up to `maxN` lights nearest to `p` (within range); returns the count.
+    // What lights the scene: every moving light, then the active flashes. `color` is linear and
+    // excludes the mode's light intensity.
+    struct ShadeLight {
+        glm::vec3 pos;
+        glm::vec3 color;
+        float priority;  // flashes win the nearest-N selection over steady lights at the same distance
+    };
+    const std::vector<ShadeLight>& shade() const { return shade_; }
+    // Indices into shade() of up to `maxN` lights nearest to `p` (within range); returns the count.
     int nearest(const glm::vec3& p, int maxN, int* out) const;
 
     const std::vector<Light>& lights() const { return lights_; }
+    fx::Effects& effects() { return effects_; }
     static constexpr float kRange = 600.0f;  // PointLight distance in index.html
 
     // Count of lights per path (status line).
@@ -51,6 +63,8 @@ private:
     void orient(Light& l, float dt, const fx::Scene& scene);
 
     std::vector<Light> lights_;
+    std::vector<ShadeLight> shade_;
+    fx::Effects effects_;
     mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
     int pending_ = 0;  // lights still to spawn (setup() before the scene exists)
     bool randomColor_ = false;

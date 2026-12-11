@@ -54,6 +54,11 @@ struct LightActor {
     glm::vec3 heading{0.0f, 0.0f, 1.0f};  // smoothed direction of travel
     glm::vec3 prevPos{0.0f};
     float sweep = 0.0f;                   // spot models: beam sweep phase
+
+    // Particle emitter (fx/Effects.cpp)
+    int emitter = 0;          // fx::Emitter, 0 = none
+    float emitAcc = 0.0f;     // fractional particles owed
+    float emitTimer = 0.0f;   // countdown to the next burst / shot / strike
 };
 
 }  // namespace it::fx
