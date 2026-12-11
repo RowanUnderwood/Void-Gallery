@@ -227,6 +227,59 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- bloom
+// Light FX glow: bright-pass at half resolution, separable blur at half and quarter resolution, added
+// back onto the frame.
+inline const char* kFullscreenVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;   // [0,1]^2 quad
+out vec2 vUv;
+void main() {
+  vUv = aPos.xy;
+  gl_Position = vec4(aPos.xy * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+inline const char* kBloomBrightFS = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uSrc;
+uniform float uThreshold;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uSrc, vUv).rgb;
+  float b = max(c.r, max(c.g, c.b));
+  float w = smoothstep(uThreshold, 1.0, b);
+  fragColor = vec4(c * w, 1.0);
+}
+)";
+
+inline const char* kBloomBlurFS = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uSrc;
+uniform vec2 uStep;   // one texel along the blur direction
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uSrc, vUv).rgb * 0.227027;
+  c += (texture(uSrc, vUv + uStep * 1.384615).rgb + texture(uSrc, vUv - uStep * 1.384615).rgb) * 0.316216;
+  c += (texture(uSrc, vUv + uStep * 3.230769).rgb + texture(uSrc, vUv - uStep * 3.230769).rgb) * 0.070270;
+  fragColor = vec4(c, 1.0);
+}
+)";
+
+inline const char* kBloomCompositeFS = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uHalf;
+uniform sampler2D uQuarter;
+uniform float uStrength;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uHalf, vUv).rgb + texture(uQuarter, vUv).rgb * 1.2;
+  fragColor = vec4(c * uStrength, 0.0);
+}
+)";
+
 // ----------------------------------------------------------------------------- maze
 // Walls / floor / ceiling / frames / paintings: Lambert + optional normal map. Specular is either a
 // faint fixed Blinn-Phong lobe or, with a roughness map (desktop), a normalised Blinn-Phong lobe whose

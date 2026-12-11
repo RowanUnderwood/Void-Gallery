@@ -169,6 +169,7 @@ add_library(itcore STATIC
   src/render/Gl.cpp
   src/render/Primitives.cpp
   src/render/Renderer.cpp
+  src/render/Bloom.cpp
   src/modes/CardBatch.cpp
   src/modes/MovingLights.cpp
   src/fx/Paths.cpp

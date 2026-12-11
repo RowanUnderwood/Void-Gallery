@@ -13,6 +13,7 @@
 #include "config/Config.h"
 #include "modes/Mode.h"
 #include "modes/MovingLights.h"
+#include "render/Bloom.h"
 #include "render/Gl.h"
 #include "render/Renderer.h"
 #include "ui/Ui.h"
@@ -123,6 +124,7 @@ private:
     std::unique_ptr<AsyncLoader> loader_;
     std::unique_ptr<TextureStreamer> streamer_;
     std::unique_ptr<Renderer> gfx_;
+    std::unique_ptr<Bloom> bloom_;  // Light FX glow, created on first use
     std::unique_ptr<gl::SceneTarget> target_;
     Camera cam_;
     MovingLights lights_;

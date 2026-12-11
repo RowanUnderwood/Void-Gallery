@@ -246,6 +246,7 @@ void App::shutdown() {
     thermal_.reset();
     gpuTimer_.reset();
     target_.reset();
+    bloom_.reset();
     if (gfx_) gfx_->shutdown();
     gfx_.reset();
     ui_.shutdown();
@@ -963,6 +964,13 @@ void App::frame() {
     renderScene(stereo);
     glDisable(GL_CULL_FACE);
     target_->endScene();  // the overlay surface (window, or the composition buffer) is now bound
+    if (mode_->usesMovingLights() && cfg_.globals.fx.enabled && cfg_.globals.fx.bloom) {
+        if (!bloom_) {
+            bloom_ = std::make_unique<Bloom>();
+            if (!bloom_->init()) cfg_.globals.fx.bloom = false;
+        }
+        if (cfg_.globals.fx.bloom) bloom_->apply(*gfx_);
+    }
 
     // ---- 2D overlays at native resolution
     glDisable(GL_DEPTH_TEST);
