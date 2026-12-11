@@ -343,8 +343,8 @@ void App::loadConfig(bool useOverride) {
     }
     c.globals.availableTextures = availableTextures;
     if (opts_.rotation >= 0) c.globals.pi.rotation = opts_.rotation;  // device-specific: from the CLI
-    if (opts_.frameCap >= 0) c.globals.pi.frameCap = opts_.frameCap;
-    if (caps::kDesktop) applyQualityPreset(c, c.globals.pi.qualityPreset);  // "custom" leaves values alone
+    applyQualityPreset(c, c.globals.pi.qualityPreset);  // "custom" leaves values alone
+    if (opts_.frameCap >= 0) c.globals.pi.frameCap = opts_.frameCap;  // an explicit --frame-cap wins
     c.clampToPlatform();
     cfg_ = std::move(c);
 }
@@ -631,6 +631,8 @@ void App::applyActions(const UiActions& a) {
     }
     if (a.presetChanged && applyQualityPreset(cfg_, cfg_.globals.pi.qualityPreset)) {
         cfg_.clampToPlatform();
+        applySwapInterval();  // the Pi presets change the frame cap
+        if (mode_->usesMovingLights()) lights_.setup(cfg_.cur());
         streamer_->setAnisotropy(cfg_.cur().anisotropyLevel);
         if (maze_) maze_->setAnisotropy(cfg_.cur().anisotropyLevel);
         loadSequence();  // image resolution may have changed

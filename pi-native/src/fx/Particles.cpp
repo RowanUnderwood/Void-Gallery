@@ -144,7 +144,7 @@ void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4
         const glm::vec4 c = glm::mix(p.c0, p.c1, t);
         if (c.a <= 0.003f) return;
         auto& out = p.blend == Blend::Alpha ? alpha_ : add_;
-        const float size = p.size0 + (p.size1 - p.size0) * t;
+        const float size = (p.size0 + (p.size1 - p.size0) * t) * 1.4f;  // tuned on screen
         const float v[kFloats] = {p.pos.x, p.pos.y, p.pos.z, size, c.r, c.g, c.b, c.a,
                                   p.vel.x, p.vel.y, p.vel.z, p.stretch, static_cast<float>(p.sprite), 0, 0, 0};
         out.insert(out.end(), v, v + kFloats);

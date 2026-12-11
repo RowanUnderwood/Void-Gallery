@@ -379,7 +379,7 @@ static void testLightPaths() {
                 fx::spawnLight(all, 0, path, sc, p, false);
                 const float margin = std::max(60.0f, 0.5f * (b.box ? glm::length(b.half) : b.radius));
                 bool left = false;
-                for (int f = 0; f < 60 * 240 && !left; ++f) {
+                for (int f = 0; f < 60 * 400 && !left; ++f) {  // slowest: varied at 0.3x of 15 u/s over ~1100 units
                     for (int i = 1; i < 6; ++i)
                         if (!fx::stepLight(all, i, 1.0f / 60, sc, p)) fx::spawnLight(all, i, fx::Path::Firefly, sc, p, false);
                     if (!fx::stepLight(all, 0, 1.0f / 60, sc, p)) {
@@ -394,7 +394,7 @@ static void testLightPaths() {
                         break;
                     }
                 }
-                // Stationary-speed classic lights never move; everything else must leave within 4 minutes.
+                // Stationary-speed classic lights never move; everything else must leave within ~6.5 minutes.
                 if (!(speed == 0.0f && (path == fx::Path::Classic || path == fx::Path::Varied)) && !left) {
                     std::fprintf(stderr, "path %s never left (shape %d, speed %.0f)\n", fx::pathName(path), shape, speed);
                     CHECK(false);

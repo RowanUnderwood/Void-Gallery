@@ -420,8 +420,14 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                 a.frameCapChanged = true;
             }
             if (!pc.pacing.empty()) ImGui::TextDisabled("pacing: %s", pc.pacing.c_str());
-        } else if (comboInt("Frame Cap", pi.frameCap, {60, 30})) {
-            a.frameCapChanged = true;
+        } else {
+            if (comboStr("Quality Preset", pi.qualityPreset, {"performance", "quality", "custom"}))
+                a.presetChanged = true;
+            ImGui::TextDisabled("performance: 60 fps, no Light FX   quality: 30 fps, Light FX");
+            if (comboInt("Frame Cap", pi.frameCap, {60, 30})) {
+                a.frameCapChanged = true;
+                pi.qualityPreset = "custom";
+            }
         }
         comboInt("Monitor Rotation (CW)", pi.rotation, {0, 90, 180, 270});
         q |= sliderD("Render Scale", pi.renderScale, 0.5, caps::kMaxRenderScale, "%.2f");
@@ -441,7 +447,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
         if (sliderI("Upload MB / Frame", uploadMB, 1, caps::kDesktop ? 128 : 32))
             pi.uploadBytesPerFrame = uploadMB * 1024 * 1024;
         ImGui::Checkbox("Auto Quality", &pi.autoQuality);
-        if (q && caps::kDesktop) pi.qualityPreset = "custom";
+        if (q) pi.qualityPreset = "custom";
     }
 
     ImGui::Separator();

@@ -192,16 +192,39 @@ Config::Config() {
         pi.qualityPreset = "ultra";  // tuned on an RTX 5090 @ 3840x2160; pick a lower preset for weaker GPUs
         applyQualityPreset(*this, pi.qualityPreset);
     } else {
-        auto& fx = globals.fx;  // the Pi's "performance" defaults; the "quality" preset turns FX on
-        fx.enabled = false;
-        fx.maxParticles = 1500;
-        fx.maxShadowedSpots = 0;
-        fx.shadowRes = 512;
-        fx.bloom = false;
+        // The kiosk default is the 30 fps "quality" preset (Light FX on); "performance" is 60 fps.
+        globals.pi.qualityPreset = "quality";
+        applyQualityPreset(*this, globals.pi.qualityPreset);
     }
 }
 
 bool applyQualityPreset(Config& c, const std::string& name) {
+    auto& pi = c.globals.pi;
+    auto& fx = c.globals.fx;
+    if (!caps::kDesktop) {
+        // Raspberry Pi 5. "performance": the original kiosk settings at 60 fps, Light FX off.
+        // "quality": 30 fps with the headroom spent on MSAA, maze shadows and Light FX (budgets
+        // measured on the Pi; see PI_NATIVE_PLAN / README).
+        const bool quality = name == "quality";
+        if (!quality && name != "performance") return false;
+        pi.frameCap = quality ? 30 : 60;
+        pi.renderScale = 1.0;  // < 1 is slower on the Pi (measured)
+        pi.msaa = quality ? 4 : 0;
+        pi.mazeShadows = quality ? "nearest" : "off";
+        pi.maxLights = 4;
+        pi.normalMaps = true;
+        pi.maxTextureEdge = 1024;
+        for (auto& [mode, m] : c.modes) m.mazeShadowRes = 512;
+        fx.enabled = quality;
+        fx.models = fx.paths = fx.emitters = fx.impacts = fx.flashes = fx.spotlights = true;
+        fx.maxParticles = 1500;
+        fx.shadows = true;
+        fx.maxShadowedSpots = quality ? 1 : 0;
+        fx.shadowRes = 512;
+        fx.bloom = false;
+        pi.qualityPreset = name;
+        return true;
+    }
     struct Preset {
         const char* name;
         double renderScale;
@@ -213,19 +236,24 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         int textureEdge;
         int anisotropy;
         const char* images;  // server folder resolution: quarter | half | full
+        // Light FX budgets (render cost only; chaos and the feature switches are left alone,
+        // except that low drops the particle effects)
+        int particles;
+        int shadowedSpots;
+        int fxShadowRes;
+        bool bloom;
     };
     // ultra = every quality setting at its maximum. Measured on the dev machine (RTX 5090, 3840x2160,
     // vsync off): worst GPU p99 1.4 ms per frame, and 4 ms with every content limit maxed + 3D SBS,
     // i.e. far above 60 fps. Lower presets are for weaker GPUs / integrated graphics.
     static const Preset presets[] = {
-        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter"},
-        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half"},
-        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half"},
-        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full"},
+        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter", 0, 0, 512, false},
+        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half", 4000, 0, 1024, false},
+        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half", 12000, 2, 1024, true},
+        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full", 32000, 4, 2048, true},
     };
     for (const auto& p : presets) {
         if (name != p.name) continue;
-        auto& pi = c.globals.pi;
         pi.renderScale = p.renderScale;
         pi.msaa = p.msaa;
         pi.mazeShadows = p.shadows;
@@ -234,6 +262,11 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         pi.roughnessMaps = p.roughness;
         pi.maxTextureEdge = p.textureEdge;
         c.globals.quality = p.images;
+        fx.emitters = p.particles > 0;
+        if (p.particles > 0) fx.maxParticles = p.particles;
+        fx.maxShadowedSpots = p.shadowedSpots;
+        fx.shadowRes = p.fxShadowRes;
+        fx.bloom = p.bloom;
         for (auto& [mode, m] : c.modes) {
             m.anisotropyLevel = p.anisotropy;
             m.mazeShadowRes = p.shadowRes;
