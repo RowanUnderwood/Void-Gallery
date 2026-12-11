@@ -40,6 +40,9 @@ private:
         glm::mat3 uv;
         float burn = -1.0f;  // Light FX: burning away (0..1)
     };
+    // Light FX: slots whose picture was knocked out or burnt. They stay empty and travel with the
+    // tunnel; once behind the camera the slot is refilled at the far end like any other.
+    std::vector<Task> holes_;
     glm::vec3 tileCenter(const Tile& t) const;
     void processSpawns();
     int columnsFor(float radius, float imageSize) const;

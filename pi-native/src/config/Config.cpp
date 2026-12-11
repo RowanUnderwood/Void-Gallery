@@ -402,7 +402,7 @@ void Config::clampToPlatform() {
         while (res < fx.shadowRes && res < caps::kMaxFxShadowRes) res *= 2;
         fx.shadowRes = res;
     }
-    fx.impactsPerMinute = std::clamp(fx.impactsPerMinute, 0.0, 30.0);
+    fx.impactsPerMinute = std::clamp(fx.impactsPerMinute, 0.0, 60.0);
     if (globals.quality != "full" && globals.quality != "half" && globals.quality != "quarter")
         globals.quality = "quarter";
     globals.serverStart = std::max(1, globals.serverStart);

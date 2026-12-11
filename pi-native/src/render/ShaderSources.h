@@ -183,16 +183,34 @@ layout(location = 0) in vec2 aCorner;      // -0.5 .. 0.5
 layout(location = 1) in vec4 iPosSize;
 layout(location = 2) in vec4 iColor;
 layout(location = 3) in vec4 iVelStretch;
-layout(location = 4) in vec4 iExtra;       // x: sprite index
+layout(location = 4) in vec4 iExtra;       // x: sprite index, y: 1 = line segment pos -> pos + vel
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform float uSprites;
 out vec2 vUv;
 out vec4 vColor;
 out float vFogDepth;
+out vec2 vSeg;   // x: 1 for a segment, y: -1..1 across it
 void main() {
-  vec4 c = uView * vec4(iPosSize.xyz, 1.0);
   float size = iPosSize.w;
+  vSeg = vec2(0.0);
+  if (iExtra.y > 0.5) {  // lightning: a quad along the segment, width = size, overlapping its ends a little
+    vec4 a = uView * vec4(iPosSize.xyz, 1.0);
+    vec4 b = uView * vec4(iPosSize.xyz + iVelStretch.xyz, 1.0);
+    vec2 d = b.xy - a.xy;
+    float len = length(d);
+    vec2 dir = len > 1e-4 ? d / len : vec2(0.0, 1.0);
+    float ext = size * 0.25 / max(len, 1e-4);
+    vec4 c = mix(a, b, aCorner.y * (1.0 + 2.0 * ext) + 0.5);
+    c.xy += vec2(-dir.y, dir.x) * aCorner.x * size;
+    vSeg = vec2(1.0, aCorner.x * 2.0);
+    vUv = vec2(0.0);
+    vColor = iColor;
+    vFogDepth = -c.z;
+    gl_Position = uProj * c;
+    return;
+  }
+  vec4 c = uView * vec4(iPosSize.xyz, 1.0);
   vec2 off = aCorner * size;
   if (iVelStretch.w > 0.0) {
     vec3 v = mat3(uView) * iVelStretch.xyz;
@@ -218,9 +236,16 @@ uniform float uFogDensity;
 in vec2 vUv;
 in vec4 vColor;
 in float vFogDepth;
+in vec2 vSeg;
 out vec4 fragColor;
 void main() {
-  float a = texture(uTex, vUv).a * vColor.a;
+  float a;
+  if (vSeg.x > 0.5) {
+    float x = 1.0 - abs(vSeg.y);   // sharp-edged core: crisp, not a soft puff
+    a = x * x * vColor.a;
+  } else {
+    a = texture(uTex, vUv).a * vColor.a;
+  }
   float f = clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0);
   if (uAdditive == 1) fragColor = vec4(vColor.rgb * a * (1.0 - f), 0.0);
   else fragColor = vec4(mix(vColor.rgb, vec3(0.0), f), a);

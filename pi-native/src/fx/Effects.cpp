@@ -1,5 +1,9 @@
 #include "fx/Effects.h"
 
+#include <cstdlib>
+#include <iterator>
+#include <string>
+
 #include <algorithm>
 #include <cmath>
 
@@ -64,6 +68,20 @@ void Effects::assign(LightActor& l, const FxSettings& fx) const {
     l.emitAcc = 0.0f;
     l.emitTimer = frange(0.3f, 2.0f);
     if (!fx.enabled || !fx.emitters || fx.maxParticles <= 0) return;
+    // Test hook: IT_FX_EMITTER=lightning (or fire, ...) gives every light that effect.
+    static const int forced = [] {
+        const char* v = std::getenv("IT_FX_EMITTER");
+        if (!v) return -1;
+        static const char* names[] = {"none", "fire", "smoke", "sparks", "lightning", "blaster", "fireworks",
+                                      "steam", "exhaust", "comet", "sparkles", "bubbles", "embers"};
+        for (int i = 0; i < static_cast<int>(std::size(names)); ++i)
+            if (std::string(v) == names[i]) return i;
+        return -1;
+    }();
+    if (forced >= 0) {
+        l.emitter = forced;
+        return;
+    }
     // Models with a natural spot for an effect usually use it.
     if (l.model >= 0) {
         const auto s = modelLibrary()[l.model].socket;
@@ -234,7 +252,8 @@ void Effects::emit(LightActor& l, float dt, const Scene& sc, const FxSettings& f
     case Emitter::Lightning:
         l.emitTimer -= dt;
         if (l.emitTimer <= 0.0f) {
-            l.emitTimer = frange(1.0f, 3.5f);
+            // Often, with the odd quick double strike.
+            l.emitTimer = frand() < 0.25f ? frange(0.15f, 0.35f) : frange(0.5f, 1.4f);
             strike(s.pos, glm::mix(l.srgb, glm::vec3(0.6f, 0.75f, 1.0f), 0.6f), sc, all, self, fx);
         }
         break;
@@ -368,31 +387,42 @@ void Effects::emit(LightActor& l, float dt, const Scene& sc, const FxSettings& f
     }
 }
 
-// Jagged bolt from a to b (midpoint displacement); each leaf segment is drawn as a row of glow dots.
-void Effects::bolt(const glm::vec3& a, const glm::vec3& b, const glm::vec3& color, int depth) {
+// Jagged bolt from a to b (midpoint displacement). Each leaf is a line segment drawn twice: a thin white-hot
+// core and a wide faint coloured glow. The whole bolt flickers: it is shown 2-3 times along the same path
+// (return strokes), each time for a few frames. Branches are thinner and dimmer.
+void Effects::bolt(const glm::vec3& a, const glm::vec3& b, const glm::vec3& color, int depth, float weight) {
     const glm::vec3 d = b - a;
     const float len = glm::length(d);
-    if (depth == 0 || len < 4.0f) {
-        const int n = std::max(1, static_cast<int>(len / 2.0f));
-        for (int i = 0; i <= n; ++i) {
-            Particle* p = particles_.spawn();
-            if (!p) return;
-            p->pos = a + d * (static_cast<float>(i) / n);
-            p->vel = glm::vec3(0.0f);
-            p->life = p->maxLife = frange(0.14f, 0.24f);
-            p->size0 = 2.4f;
-            p->size1 = 1.2f;
-            p->c0 = {0.9f, 0.95f, 1.0f, 1.0f};
-            p->c1 = glm::vec4(color, 0.0f);
+    if (depth == 0 || len < 6.0f) {
+        for (int k = 0; k < static_cast<int>(boltStrokes_.size()); ++k) {
+            const float delay = boltStrokes_[k];
+            const float strength = k == 0 ? 1.0f : 0.75f;
+            Particle* core = particles_.spawn();
+            Particle* glow = core ? particles_.spawn() : nullptr;
+            if (!glow) return;
+            for (Particle* p : {core, glow}) {
+                p->segment = true;
+                p->pos = a;
+                p->vel = d;
+                p->delay = delay;
+                p->life = p->maxLife = k + 1 == static_cast<int>(boltStrokes_.size()) ? 0.16f : 0.07f;
+            }
+            core->size0 = core->size1 = 0.55f * weight;
+            core->c0 = {1.0f, 1.0f, 1.0f, strength};
+            core->c1 = {0.85f, 0.9f, 1.0f, 0.5f * strength};
+            glow->size0 = glow->size1 = 5.0f * weight;
+            glow->c0 = glm::vec4(color, 0.55f * strength * weight);
+            glow->c1 = glm::vec4(color, 0.0f);
         }
         return;
     }
     glm::vec3 side = glm::cross(d, randomUnit());
     if (glm::length(side) < 1e-4f) side = glm::vec3(1, 0, 0);
-    const glm::vec3 mid = (a + b) * 0.5f + glm::normalize(side) * len * frange(-0.2f, 0.2f);
-    bolt(a, mid, color, depth - 1);
-    bolt(mid, b, color, depth - 1);
-    if (depth >= 2 && frand() < 0.3f) bolt(mid, mid + (d * 0.4f + randomUnit() * len * 0.25f), color, depth - 2);
+    const glm::vec3 mid = (a + b) * 0.5f + glm::normalize(side) * len * frange(-0.18f, 0.18f);
+    bolt(a, mid, color, depth - 1, weight);
+    bolt(mid, b, color, depth - 1, weight);
+    if (depth >= 2 && frand() < 0.35f)
+        bolt(mid, mid + (d * 0.45f + randomUnit() * len * 0.3f), color, depth - 2, weight * 0.6f);
 }
 
 void Effects::strike(const glm::vec3& from, const glm::vec3& color, const Scene& sc, std::vector<LightActor>& all,
@@ -447,8 +477,13 @@ void Effects::strike(const glm::vec3& from, const glm::vec3& color, const Scene&
         }
     }
     if (!found) to = from + randomUnit() * 50.0f;
-    bolt(from, to, color, 5);
-    if (fx.flashes) addFlash((from + to) * 0.5f, glm::vec3(0.7f, 0.8f, 1.0f), 3.5f, 0.18f);
+    // Return strokes: 1-3 re-flashes along the same channel within ~0.3 s.
+    boltStrokes_.assign(1, 0.0f);
+    const int restrikes = static_cast<int>(frange(1.0f, 3.99f));
+    for (int k = 0; k < restrikes; ++k) boltStrokes_.push_back(boltStrokes_.back() + frange(0.06f, 0.13f));
+    bolt(from, to, color, 5, 1.0f);
+    // One light flash covers the whole flicker (a flash takes a light slot while it lasts).
+    if (fx.flashes) addFlash((from + to) * 0.5f, glm::vec3(0.7f, 0.8f, 1.0f), 4.0f, boltStrokes_.back() + 0.16f);
     if (found && !toLight) {
         hit.pos = to;
         hit.dir = glm::normalize(to - from + glm::vec3(1e-4f));

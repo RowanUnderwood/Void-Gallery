@@ -280,12 +280,20 @@ std::vector<ModelDef> build() {
     {  // jack-o'-lantern: glowing face on the front (+Z)
         Builder b;
         const vec3 orange = rgb(0xef6c00);
-        for (int i = 0; i < 6; ++i)  // ribbed pumpkin from overlapping squashed balls
-            b.add(ball(0.55f, 10, 8), RY(P * i / 6) * T(0.25f, 0, 0) * S(0.75f, 0.85f, 1.0f), orange);
-        b.add(frustum(0.08f, 0.06f, 0.35f, 6), T(0, 0.62f, 0) * RZ(0.2f), rgb(0x4e7d1e));
-        b.add(prim::octahedron(0.12f), T(-0.25f, 0.15f, 0.72f) * S(1, 0.8f, 0.4f), rgb(0xffd54f), 1.0f);
-        b.add(prim::octahedron(0.12f), T(0.25f, 0.15f, 0.72f) * S(1, 0.8f, 0.4f), rgb(0xffd54f), 1.0f);
-        b.add(cube(0.55f, 0.1f, 0.1f), T(0, -0.2f, 0.72f), rgb(0xffd54f), 1.0f);
+        // Ribbed pumpkin: six squashed balls all the way round the Y axis, with one lobe facing +Z so the
+        // face sits on it (that lobe's surface: z = 0.25 + 0.41 * sqrt(1 - (x/0.55)^2 - (y/0.47)^2)).
+        for (int i = 0; i < 6; ++i)
+            b.add(ball(0.55f, 12, 8), RY(2.0f * P * i / 6 - P / 2) * T(0.25f, 0, 0) * S(0.75f, 0.85f, 1.0f), orange);
+        b.add(frustum(0.08f, 0.06f, 0.35f, 6), T(0, 0.6f, 0) * RZ(0.2f), rgb(0x4e7d1e));
+        const vec3 glow = rgb(0xffd54f);
+        // Triangle eyes, turned to follow the curve; half buried so they read as cut-outs.
+        b.add(prim::octahedron(0.12f), T(-0.22f, 0.12f, 0.6f) * RY(-0.45f) * S(1, 0.8f, 0.4f), glow, 1.0f);
+        b.add(prim::octahedron(0.12f), T(0.22f, 0.12f, 0.6f) * RY(0.45f) * S(1, 0.8f, 0.4f), glow, 1.0f);
+        b.add(prim::octahedron(0.07f), T(0, -0.02f, 0.65f) * S(1, 0.8f, 0.4f), glow, 1.0f);  // nose
+        // Grin in three pieces round the curve, the outer ones tipped up at the corners.
+        b.add(cube(0.2f, 0.09f, 0.1f), T(0, -0.2f, 0.61f), glow, 1.0f);
+        b.add(cube(0.16f, 0.08f, 0.1f), T(-0.17f, -0.16f, 0.585f) * RY(-0.5f) * RZ(-0.35f), glow, 1.0f);
+        b.add(cube(0.16f, 0.08f, 0.1f), T(0.17f, -0.16f, 0.585f) * RY(0.5f) * RZ(0.35f), glow, 1.0f);
         m.push_back(make("jack-o-lantern", std::move(b), {0, 0, 0}, 0xffa000));
     }
     {  // firefly jar

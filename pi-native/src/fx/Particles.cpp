@@ -92,10 +92,19 @@ void ParticleSystem::update(float dt) {
     transient_.clear();
     for (size_t i = 0; i < ps_.size();) {
         Particle& p = ps_[i];
+        if (p.delay > 0.0f) {
+            p.delay -= dt;
+            ++i;
+            continue;
+        }
         p.life -= dt;
         if (p.life <= 0.0f) {
             p = ps_.back();
             ps_.pop_back();
+            continue;
+        }
+        if (p.segment) {
+            ++i;
             continue;
         }
         p.vel.y += p.gravity * dt;
@@ -140,13 +149,15 @@ void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4
     alpha_.clear();
     add_.clear();
     auto emit = [&](const Particle& p) {
+        if (p.delay > 0.0f) return;
         const float t = p.maxLife > 0.0f ? std::clamp(1.0f - p.life / p.maxLife, 0.0f, 1.0f) : 0.0f;
         const glm::vec4 c = glm::mix(p.c0, p.c1, t);
         if (c.a <= 0.003f) return;
         auto& out = p.blend == Blend::Alpha ? alpha_ : add_;
-        const float size = (p.size0 + (p.size1 - p.size0) * t) * 1.4f;  // tuned on screen
+        const float size = (p.size0 + (p.size1 - p.size0) * t) * (p.segment ? 1.0f : 1.4f);  // tuned on screen
         const float v[kFloats] = {p.pos.x, p.pos.y, p.pos.z, size, c.r, c.g, c.b, c.a,
-                                  p.vel.x, p.vel.y, p.vel.z, p.stretch, static_cast<float>(p.sprite), 0, 0, 0};
+                                  p.vel.x, p.vel.y, p.vel.z, p.stretch, static_cast<float>(p.sprite),
+                                  p.segment ? 1.0f : 0.0f, 0, 0};
         out.insert(out.end(), v, v + kFloats);
     };
     for (const auto& p : ps_) emit(p);

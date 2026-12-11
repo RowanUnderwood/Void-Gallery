@@ -1,6 +1,7 @@
 #include "modes/MovingLights.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 
 #include <glm/gtx/quaternion.hpp>
@@ -58,6 +59,22 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
         l.power = std::min(1.0f, l.age / kFadeIn);
         if (l.model >= 0) orient(l, dt, scene);
         l.prevPos = l.pos;
+    }
+    // Test hook: IT_FX_PREVIEW_MODEL=<name> parks light 0 as that model just in front of the camera,
+    // slowly turning, so a screenshot shows it close up.
+    static const char* preview = std::getenv("IT_FX_PREVIEW_MODEL");
+    if (preview && !lights_.empty()) {
+        const auto& lib = fx::modelLibrary();
+        for (int m = 0; m < static_cast<int>(lib.size()); ++m)
+            if (lib[m].name == preview) {
+                Light& l = lights_[0];
+                l.model = m;
+                l.scale = 1.0f;
+                l.srgb = lib[m].lightColor;
+                l.pos = l.prevPos = scene.camPos + glm::vec3(0.0f, 0.0f, -16.0f);
+                l.orient = glm::angleAxis(std::sin(l.age * 0.7f) * 0.6f, glm::vec3(0, 1, 0));
+                l.emitter = 0;
+            }
     }
     effects_.update(dt, lights_, scene, fx);
     impactTokens_ = std::min(1.0f, impactTokens_ + dt * static_cast<float>(fx.impactsPerMinute) / 60.0f);

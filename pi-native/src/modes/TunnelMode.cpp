@@ -21,6 +21,7 @@ size_t TunnelMode::texturesNeeded() const {
 
 void TunnelMode::enter() {
     tasks_.clear();
+    holes_.clear();
     tiles_.clear();
     ctx_.cam.pos = glm::vec3(0.0f);
     ctx_.cam.rot = glm::quat(1, 0, 0, 0);
@@ -77,7 +78,7 @@ bool TunnelMode::fxHit(const fx::Hit& h, bool burn) {
     const glm::vec3 inward = -glm::normalize(glm::vec3(d.pos.x, d.pos.y, 0.0f));
     debris_.launch(std::move(d), glm::vec3(0.0f, 0.0f, static_cast<float>(s().cameraSpeed) * 30.0f),
                    glm::normalize(inward + h.dir * 0.5f));
-    tasks_.push_back({t.col, t.z});
+    holes_.push_back({t.col, t.z});
     tiles_[best] = std::move(tiles_.back());
     tiles_.pop_back();
     return true;
@@ -86,6 +87,7 @@ bool TunnelMode::fxHit(const fx::Hit& h, bool burn) {
 void TunnelMode::exit() {
     debris_.clear();
     tasks_.clear();
+    holes_.clear();
     tiles_.clear();
     segment_.release();
 }
@@ -128,8 +130,8 @@ void TunnelMode::update(float dt, float time) {
         if (t.burn >= 0.0f) {
             t.burn += dt / kBurnSeconds;
             burnFlames(tileCenter(t), static_cast<float>(s().imageSize) * 0.35f, dt);
-            if (t.burn >= 1.0f) {  // burnt away: a fresh image takes the slot
-                tasks_.push_back({t.col, t.z});
+            if (t.burn >= 1.0f) {  // burnt away: the slot stays empty (see holes_)
+                holes_.push_back({t.col, t.z});
                 tiles_[i] = std::move(tiles_.back());
                 tiles_.pop_back();
                 continue;
@@ -140,6 +142,16 @@ void TunnelMode::update(float dt, float time) {
             tasks_.push_back({t.col, t.z - totalDepth_ - move});
             tiles_[i] = std::move(tiles_.back());
             tiles_.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    for (size_t i = 0; i < holes_.size();) {
+        holes_[i].z += move;
+        if (holes_[i].z > recycleZ) {
+            tasks_.push_back({holes_[i].col, holes_[i].z - totalDepth_});
+            holes_[i] = holes_.back();
+            holes_.pop_back();
         } else {
             ++i;
         }

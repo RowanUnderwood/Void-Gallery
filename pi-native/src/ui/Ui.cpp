@@ -395,7 +395,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                 ImGui::SameLine();
                 ImGui::Checkbox("Spotlight Shadows", &fx.shadows);
             }
-            if (fx.impacts) sliderD("Max Picture Hits / min", fx.impactsPerMinute, 0.0, 10.0, "%.1f");
+            if (fx.impacts) sliderD("Max Picture Hits / min", fx.impactsPerMinute, 0.0, 20.0, "%.1f");
             if (fx.emitters) sliderI("Max Particles", fx.maxParticles, 0, caps::kMaxParticles);
             if (fx.spotlights && fx.shadows) {
                 sliderI("Shadowed Spotlights", fx.maxShadowedSpots, 0, caps::kMaxShadowedSpots);

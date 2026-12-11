@@ -251,8 +251,12 @@ spawns it rolls, at random, for:
 - **Spotlights:** the flashlight, desk lamp and lighthouse cast a sweeping cone; the nearest ones get
   shadow maps of the pictures and models.
 - **Flashes:** muzzle flashes, lightning strikes and firework bursts briefly light up nearby pictures.
+- **Lightning** strikes every second or so: a jagged white-hot channel with a blue glow that flickers 2–4
+  times (return strokes), arcing to a nearby picture, the tunnel wall or another light.
 - **Picture hits (rare):** a shot, strike or firework that reaches a picture can knock it tumbling out of
-  the scene or burn it away; a fresh image then takes its slot. Rate-limited (default: at most one a minute).
+  the scene or burn it away. In floating and grid mode a fresh image then takes its slot; in tunnel mode the
+  hole stays until it has passed the camera. Rate-limited (default: at most one a minute, up to 20 in the
+  settings).
 
 The **Light FX** section of the settings has a master switch (off = the classic orbs), **Chaos** (0–1, how
 often lights get each feature) and a switch for every feature, plus the particle and shadow budgets. The

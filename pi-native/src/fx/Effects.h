@@ -80,7 +80,8 @@ private:
                 const FxSettings& fx);
     void fireworkBurst(const glm::vec3& p, const FxSettings& fx);
     void stepShots(float dt, const Scene& sc, const FxSettings& fx);
-    void bolt(const glm::vec3& a, const glm::vec3& b, const glm::vec3& color, int depth);
+    void bolt(const glm::vec3& a, const glm::vec3& b, const glm::vec3& color, int depth, float weight);
+    std::vector<float> boltStrokes_;  // start delays of the current strike's return strokes
 
     ParticleSystem particles_;
     std::vector<Shot> shots_;

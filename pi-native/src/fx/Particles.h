@@ -31,6 +31,8 @@ struct Particle {
     float drag = 0.0f;     // velocity damping per second
     float gravity = 0.0f;  // world units / s^2 along +Y (negative falls)
     float stretch = 0.0f;  // stretch along the screen-space velocity (sparks, tracers)
+    float delay = 0.0f;    // seconds before it appears (lightning re-strikes)
+    bool segment = false;  // a line from pos to pos + vel with a sharp core, width size (lightning); does not move
     Sprite sprite = Sprite::Dot;
     Blend blend = Blend::Add;
 };
