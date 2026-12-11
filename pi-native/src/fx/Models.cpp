@@ -257,6 +257,7 @@ std::vector<ModelDef> build() {
         auto d = make("lighthouse", std::move(b), {0, 0.58f, 0}, 0xfff4c2, 6.0f);
         d.spot = true;
         d.spotDir = {1, 0, 0};
+        d.spotAngle = 0.28f;
         m.push_back(std::move(d));
     }
     {  // light bulb
@@ -394,6 +395,7 @@ std::vector<ModelDef> build() {
         b.add(ball(0.15f, 8, 6), T(0, 0.45f, 0.75f), kWhite, 1.0f);
         auto d = make("desk lamp", std::move(b), {0, 0.45f, 0.85f}, 0xffecb3, 5.5f);
         d.spot = true;
+        d.spotAngle = 0.55f;
         d.spotDir = {0, 0, 1};
         d.facing = Facing::Sweep;
         m.push_back(std::move(d));

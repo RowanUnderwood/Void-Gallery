@@ -8,6 +8,7 @@ namespace it {
 
 struct Renderer {
     gl::Shader card;
+    gl::Shader cardFx;    // card + Light FX spotlights / shadows (FX_SPOTS)
     gl::Shader maze;
     gl::Shader unlit;
     gl::Shader prop;      // light models (fx)

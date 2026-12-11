@@ -17,7 +17,20 @@ void CardBatch::add(const gl::Mesh* mesh, const glm::mat4& model, const glm::mat
 }
 
 void CardBatch::draw(ModeContext& ctx) {
-    auto& sh = ctx.gfx.card;
+    // Light FX spotlights: shadow maps first, then the spotlight variant of the card program.
+    const bool spots = ctx.lights.hasSpots();
+    if (spots) {
+        ctx.lights.prepareShadows(ctx, [&](const glm::mat4& vp) {
+            auto& d = ctx.gfx.depth;
+            for (const auto* list : {&opaque_, &blended_})
+                for (const auto& it : *list) {
+                    d.set("uMVP", vp * it.model);
+                    it.mesh->draw();
+                    ++ctx.gfx.drawCalls;
+                }
+        });
+    }
+    auto& sh = spots ? ctx.gfx.cardFx : ctx.gfx.card;
     const ModeSettings& s = ctx.cfg.cur();
     const float opacity = static_cast<float>(ctx.cfg.opacity);
     const float fog = static_cast<float>(s.fogDensity);
@@ -28,6 +41,11 @@ void CardBatch::draw(ModeContext& ctx) {
     sh.set("uAmbient", glm::vec3(static_cast<float>(s.ambientIntensity)));
     sh.set("uFogDensity", fog);
     sh.set("uOpacity", opacity);
+    if (spots) {
+        sh.setArray("uShadowMats", ctx.lights.shadowMats(), 4);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, ctx.lights.shadowCount() > 0 ? ctx.lights.shadowTexture() : ctx.gfx.dummyShadow);
+    }
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_CULL_FACE);  // cards are double-sided
 
@@ -42,16 +60,30 @@ void CardBatch::draw(ModeContext& ctx) {
         const int n = ctx.lights.nearest(glm::vec3(it.model[3]), maxLights, idx);
         glm::vec3 pos[caps::kShaderLights], col[caps::kShaderLights];
         float range[caps::kShaderLights];
+        glm::vec3 dir[caps::kShaderLights];
+        float cosO[caps::kShaderLights], cosP[caps::kShaderLights];
+        int shadow[caps::kShaderLights];
         for (int i = 0; i < n; ++i) {
-            pos[i] = lights[idx[i]].pos;
-            col[i] = lights[idx[i]].color * intensity;
-            range[i] = MovingLights::kRange;
+            const auto& l = lights[idx[i]];
+            pos[i] = l.pos;
+            col[i] = l.color * intensity;
+            range[i] = l.cosOuter > -1.5f ? MovingLights::kSpotRange : MovingLights::kRange;
+            dir[i] = l.dir;
+            cosO[i] = l.cosOuter;
+            cosP[i] = l.cosPen;
+            shadow[i] = l.shadow;
         }
         sh.set("uNumLights", n);
         if (n > 0) {
             sh.setArray("uLightPos", pos, n);
             sh.setArray("uLightColor", col, n);
             sh.setArray("uLightRange", range, n);
+            if (spots) {
+                sh.setArray("uLightDir", dir, n);
+                sh.setArray("uLightCos", cosO, n);
+                sh.setArray("uLightPen", cosP, n);
+                sh.setArray("uLightShadow", shadow, n);
+            }
         }
         if (it.burn != curBurn) {
             curBurn = it.burn;

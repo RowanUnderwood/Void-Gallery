@@ -31,6 +31,7 @@ struct ModelDef {
     Facing facing = Facing::Spin;
     bool spot = false;           // casts a cone along spotDir instead of a point light
     glm::vec3 spotDir{0, 0, 1};  // model space
+    float spotAngle = 0.4f;      // cone half-angle (radians)
     Socket socket = Socket::None;
     glm::vec3 socketPos{0.0f};   // model space (particles)
     glm::vec3 socketDir{0, 1, 0};

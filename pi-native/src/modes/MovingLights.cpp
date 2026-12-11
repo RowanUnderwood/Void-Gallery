@@ -63,7 +63,23 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
     impactTokens_ = std::min(1.0f, impactTokens_ + dt * static_cast<float>(fx.impactsPerMinute) / 60.0f);
 
     shade_.clear();
-    for (const auto& l : lights_) shade_.push_back({l.pos, l.linear * l.power, 1.0f});
+    hasSpots_ = false;
+    const bool spots = fx.enabled && fx.spotlights;
+    for (const auto& l : lights_) {
+        ShadeLight sl{l.pos, l.linear * l.power, 1.0f};
+        if (spots && l.model >= 0) {
+            const auto& def = fx::modelLibrary()[l.model];
+            if (def.spot) {
+                sl.dir = glm::normalize(l.orient * def.spotDir);
+                sl.angle = def.spotAngle;
+                sl.cosOuter = std::cos(def.spotAngle);
+                sl.cosPen = std::cos(def.spotAngle * 0.6f);
+                sl.color *= kSpotBoost;
+                hasSpots_ = true;
+            }
+        }
+        shade_.push_back(sl);
+    }
     for (const auto& f : effects_.flashes()) {
         const float t = f.life / f.maxLife;  // bright at once, then fades
         shade_.push_back({f.pos, f.linear * (f.power * t), 4.0f});
@@ -130,6 +146,50 @@ void MovingLights::orient(Light& l, float dt, const fx::Scene& scene) {
     }
 }
 
+glm::mat4 MovingLights::modelMatrix(const Light& l) const {
+    const auto& def = fx::modelLibrary()[l.model];
+    const float size = def.size * l.scale * std::max(0.05f, l.power);
+    return glm::translate(glm::mat4(1.0f), l.pos) * glm::mat4_cast(l.orient) * glm::scale(glm::mat4(1.0f), glm::vec3(size)) *
+           glm::translate(glm::mat4(1.0f), -def.anchor);
+}
+
+void MovingLights::prepareShadows(ModeContext& ctx, const std::function<void(const glm::mat4&)>& drawCasters) {
+    if (shadowFrame_ == ctx.frameIndex) return;  // 3D SBS renders twice per frame
+    shadowFrame_ = ctx.frameIndex;
+    shadowCount_ = 0;
+    for (auto& s : shade_) s.shadow = -1;
+    const auto& fx = ctx.cfg.globals.fx;
+    const int want = fx.enabled && fx.spotlights && fx.shadows ? std::min(fx.maxShadowedSpots, caps::kMaxShadowedSpots) : 0;
+    if (want <= 0) return;
+    // The spots nearest the camera get the shadows.
+    std::vector<std::pair<float, int>> cand;
+    for (int i = 0; i < static_cast<int>(lights_.size()) && i < static_cast<int>(shade_.size()); ++i)
+        if (shade_[i].cosOuter > -1.5f && lights_[i].power > 0.5f)
+            cand.push_back({glm::length(shade_[i].pos - ctx.cam.pos), i});
+    if (cand.empty()) return;
+    std::sort(cand.begin(), cand.end());
+    const int n = std::min<int>(want, static_cast<int>(cand.size()));
+    shadows_.ensure(std::min(fx.shadowRes, caps::kMaxFxShadowRes), caps::kMaxShadowedSpots);
+    auto& depth = ctx.gfx.depth;
+    for (int k = 0; k < n; ++k) {
+        const int li = cand[k].second;
+        ShadeLight& s = shade_[li];
+        shadowMats_[k] = shadows_.render(k, s.pos, s.dir, s.angle, kSpotRange, [&](const glm::mat4& vp) {
+            depth.use();
+            drawCasters(vp);
+            if (meshes_.size() != fx::modelLibrary().size()) return;
+            for (int j = 0; j < static_cast<int>(lights_.size()); ++j) {
+                if (j == li || lights_[j].model < 0 || lights_[j].power <= 0.01f) continue;
+                depth.set("uMVP", vp * modelMatrix(lights_[j]));
+                meshes_[lights_[j].model].draw();
+                ++ctx.gfx.drawCalls;
+            }
+        });
+        s.shadow = k;
+        ++shadowCount_;
+    }
+}
+
 void MovingLights::draw(ModeContext& ctx) const {
     Renderer& gfx = ctx.gfx;
     const Camera& cam = ctx.cam;
@@ -156,10 +216,7 @@ void MovingLights::draw(ModeContext& ctx) const {
         for (size_t li = 0; li < lights_.size(); ++li) {
             const Light& l = lights_[li];
             if (l.model < 0 || l.power <= 0.01f) continue;
-            const auto& def = lib[l.model];
-            const float size = def.size * l.scale * std::max(0.05f, l.power);
-            glm::mat4 m = glm::translate(glm::mat4(1.0f), l.pos) * glm::mat4_cast(l.orient) *
-                          glm::scale(glm::mat4(1.0f), glm::vec3(size)) * glm::translate(glm::mat4(1.0f), -def.anchor);
+            const glm::mat4 m = modelMatrix(l);
             // Other lights shine on the model (its own light sits inside it).
             int idx[caps::kMaxLightsPerDraw + 1];
             const int found = nearest(l.pos, std::min(maxLights + 1, caps::kMaxLightsPerDraw), idx);
@@ -231,7 +288,7 @@ std::string MovingLights::pathSummary() const {
     }
     out += "  models " + std::to_string(models) + "  emitters " + std::to_string(emitters) + "  particles " +
            std::to_string(effects_.particleCount()) + "  shots " + std::to_string(effects_.projectileCount()) +
-           "  flashes " + std::to_string(effects_.flashes().size());
+           "  flashes " + std::to_string(effects_.flashes().size()) + "  shadows " + std::to_string(shadowCount_);
     return out;
 }
 

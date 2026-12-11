@@ -1,5 +1,7 @@
 #include "render/Renderer.h"
 
+#include <string>
+
 #include "render/Primitives.h"
 #include "render/ShaderSources.h"
 
@@ -11,6 +13,11 @@ void uploadGeometry(gl::Mesh& m, const prim::Geometry& g, GLenum prim = GL_TRIAN
 
 bool Renderer::init() {
     bool ok = card.build("card", shaders::kCardVS, shaders::kCardFS);
+    {
+        std::string fs = shaders::kCardFS;
+        fs.insert(fs.find('\n') + 1, "#define FX_SPOTS 1\n");
+        ok &= cardFx.build("cardFx", shaders::kCardVS, fs.c_str());
+    }
     ok &= maze.build("maze", shaders::kMazeVS, shaders::kMazeFS);
     ok &= unlit.build("unlit", shaders::kUnlitVS, shaders::kUnlitFS);
     ok &= prop.build("prop", shaders::kPropVS, shaders::kPropFS);
@@ -24,6 +31,9 @@ bool Renderer::init() {
 
     card.use();
     card.set("uTex", 0);
+    cardFx.use();
+    cardFx.set("uTex", 0);
+    cardFx.set("uShadowMaps", 2);
     maze.use();
     maze.set("uAlbedo", 0);
     maze.set("uNormalMap", 1);

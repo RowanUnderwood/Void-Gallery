@@ -3,6 +3,8 @@
 // the Light FX system: varied flight paths, models, particle emitters. With FX off every light is the
 // classic drifting orb.
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include "fx/Effects.h"
 #include "fx/FxTypes.h"
 #include "fx/LightActor.h"
+#include "fx/SpotShadows.h"
 #include "render/Gl.h"
 #include "render/MathUtil.h"
 
@@ -44,7 +47,21 @@ public:
         glm::vec3 pos;
         glm::vec3 color;
         float priority;  // flashes win the nearest-N selection over steady lights at the same distance
+        glm::vec3 dir{0, 0, 1};  // spotlights only
+        float cosOuter = -2.0f;  // < -1.5: point light
+        float cosPen = -2.0f;
+        float angle = 0.0f;      // cone half-angle
+        int shadow = -1;         // layer in shadowTexture()
     };
+    static constexpr float kSpotRange = 900.0f;
+    static constexpr float kSpotBoost = 16.0f;  // a cone concentrates the light (a beam should read on a wall)
+    bool hasSpots() const { return hasSpots_; }
+    // Renders the shadow maps of the shadowed spotlights (once per frame). `drawCasters(viewProj)` draws
+    // the mode's pictures with the depth program bound; the light models are added here.
+    void prepareShadows(ModeContext& ctx, const std::function<void(const glm::mat4&)>& drawCasters);
+    const glm::mat4* shadowMats() const { return shadowMats_; }
+    GLuint shadowTexture() const { return shadows_.texture(); }
+    int shadowCount() const { return shadowCount_; }
     const std::vector<ShadeLight>& shade() const { return shade_; }
     // Indices into shade() of up to `maxN` lights nearest to `p` (within range); returns the count.
     int nearest(const glm::vec3& p, int maxN, int* out) const;
@@ -68,6 +85,12 @@ private:
 
     std::vector<Light> lights_;
     std::vector<ShadeLight> shade_;
+    bool hasSpots_ = false;
+    fx::SpotShadows shadows_;
+    glm::mat4 shadowMats_[4];
+    int shadowCount_ = 0;
+    uint64_t shadowFrame_ = UINT64_MAX;
+    glm::mat4 modelMatrix(const Light& l) const;
     fx::Effects effects_;
     mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
     int pending_ = 0;

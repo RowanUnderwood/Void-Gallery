@@ -63,6 +63,21 @@ in vec3 vNormal;
 in vec2 vUv;
 in float vFogDepth;
 out vec4 fragColor;
+#ifdef FX_SPOTS
+// Light FX variant ("cardFx"): any light can be a spotlight, with an optional shadow map.
+uniform vec3 uLightDir[8];
+uniform float uLightCos[8];    // outer cone cosine; < -1.5 = point light
+uniform float uLightPen[8];    // full-brightness cone cosine
+uniform int uLightShadow[8];   // layer in uShadowMaps, -1 = unshadowed
+uniform mat4 uShadowMats[4];
+uniform highp sampler2DArrayShadow uShadowMaps;
+float shadowAt(int layer) {
+  vec4 s = uShadowMats[layer] * vec4(vWorld, 1.0);
+  vec3 p = s.xyz / s.w;
+  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
+  return texture(uShadowMaps, vec4(p.xy, float(layer), p.z - 0.0015));
+}
+#endif
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -89,7 +104,14 @@ void main() {
     if (i >= uNumLights) break;
     vec3 L = uLightPos[i] - vWorld;
     float d = length(L);
-    irr += uLightColor[i] * distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
+    float k = distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
+#ifdef FX_SPOTS
+    if (uLightCos[i] > -1.5) {
+      k *= smoothstep(uLightCos[i], uLightPen[i], dot(-L / max(d, 1e-4), uLightDir[i]));
+      if (k > 0.0 && uLightShadow[i] >= 0) k *= shadowAt(uLightShadow[i]);
+    }
+#endif
+    irr += uLightColor[i] * k;
   }
   vec3 c = linearToSrgb(tex.rgb * irr / PI) + burnGlow;
   fragColor = vec4(applyFog(c, uFogDensity, vFogDepth), a);

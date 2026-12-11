@@ -175,6 +175,7 @@ add_library(itcore STATIC
   src/fx/Models.cpp
   src/fx/Particles.cpp
   src/fx/Effects.cpp
+  src/fx/SpotShadows.cpp
   src/modes/FloatingMode.cpp
   src/modes/MakeWay.cpp
   src/modes/FloatingPhysics.cpp
