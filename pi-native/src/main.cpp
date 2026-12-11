@@ -21,9 +21,11 @@
 #include "assets/ImageSource.h"
 #include "assets/VideoFrameGrabber.h"
 #include "assets/VideoIndex.h"
+#endif
+
+// Used by the video tools and by App::saveShot (--shot), so it is built on every platform.
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
-#endif
 
 #if defined(IT_WINDOWS)
 #include <windows.h>

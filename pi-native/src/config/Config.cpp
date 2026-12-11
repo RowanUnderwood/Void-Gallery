@@ -203,13 +203,14 @@ bool applyQualityPreset(Config& c, const std::string& name) {
     auto& fx = c.globals.fx;
     if (!caps::kDesktop) {
         // Raspberry Pi 5. "performance": the original kiosk settings at 60 fps, Light FX off.
-        // "quality": 30 fps with the headroom spent on MSAA, maze shadows and Light FX (budgets
-        // measured on the Pi; see PI_NATIVE_PLAN / README).
+        // "quality": 30 fps with the headroom spent on maze shadows and Light FX. Measured on the Pi 5
+        // (1080x1920 rotated, uncapped p99): Light FX itself is ~free, but MSAA (any sample count:
+        // the cost is the multisampled target) adds 10-20 ms and bloom ~15 ms, so both stay off.
         const bool quality = name == "quality";
         if (!quality && name != "performance") return false;
         pi.frameCap = quality ? 30 : 60;
         pi.renderScale = 1.0;  // < 1 is slower on the Pi (measured)
-        pi.msaa = quality ? 4 : 0;
+        pi.msaa = 0;
         pi.mazeShadows = quality ? "nearest" : "off";
         pi.maxLights = 4;
         pi.normalMaps = true;

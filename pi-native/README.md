@@ -285,6 +285,17 @@ On the kiosk, both flags go in `IMAGETUNNEL_ARGS` in `/etc/default/imagetunnel`,
 overrides the config files. Keep the value in quotes:
 `IMAGETUNNEL_ARGS="--rotate 90 --frame-cap 30"`.
 
+On the Pi the settings panel offers two presets:
+
+| Preset | Frame cap | Maze shadows | Light FX | Uncapped p99 per mode (floating / tunnel / grid / maze) |
+|---|---|---|---|---|
+| performance | 60 | off | off | 9.9 / 13 / 18 / 27 ms (maze can't hold 60) |
+| **quality** (default) | 30 | nearest, 512 | on: 1500 particles, 1 shadowed spot, no bloom | 12 / 18 / 27 / 26 ms |
+
+Both use MSAA off. On the Pi, MSAA at any sample count adds 10–20 ms per frame (the multisampled target is
+the cost), and bloom adds about 15 ms, so neither fits even at 30 fps. Light FX itself costs about 1–3 ms. A
+saved `qualityPreset: "custom"` (what older builds wrote) keeps its own values.
+
 Measured on the Pi 5: **Render Scale below 1.0 is slower, not faster.** The extra offscreen buffer and blit cost
 more than the pixels saved, so leave it at 1.0.
 
