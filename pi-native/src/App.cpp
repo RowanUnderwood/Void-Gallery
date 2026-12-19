@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <thread>
 
@@ -74,10 +75,21 @@ int App::run(const AppOptions& opts) {
         pi.msaa = 0;
         pi.mazeShadows = "off";
         pi.frameCap = 30;
+        pi.hdrPipeline = false;
+        pi.volumetricLights = false;
+        pi.dustMotes = false;
+        pi.dofEnabled = false;
+        pi.livingFrames = false;
+        pi.webRemote = false;
+        pi.audioReactive = false;
         cfg_.globals.fx.bloom = false;
         cfg_.globals.fx.maxShadowedSpots = 0;
         cfg_.globals.showStats = false;
         cfg_.globals.useStereo = false;
+    }
+    if (opts_.webRemotePort >= 0 && opts_.saver != SaverMode::Preview) {
+        cfg_.globals.pi.webRemote = true;
+        if (opts_.webRemotePort > 0) cfg_.globals.pi.webRemotePort = opts_.webRemotePort;
     }
     if (opts_.saver == SaverMode::Config) ui_.settingsVisible = true;
 
@@ -103,7 +115,9 @@ int App::run(const AppOptions& opts) {
     streamer_ = std::make_unique<TextureStreamer>(*loader_);
     thermal_ = std::make_unique<ThermalMonitor>();
     gpuTimer_ = std::make_unique<GpuTimer>();
+    living_ = std::make_unique<LivingFrames>();
     ctx_.reset(new ModeContext{cfg_, *streamer_, *loader_, source_, *gfx_, cam_, lights_});
+    ctx_->living = living_.get();
     modes_["floating"] = std::make_unique<FloatingMode>(*ctx_);
     modes_["tunnel"] = std::make_unique<TunnelMode>(*ctx_);
     modes_["grid"] = std::make_unique<GridMode>(*ctx_);
@@ -112,6 +126,8 @@ int App::run(const AppOptions& opts) {
     modes_["maze"] = std::move(maze);
 
     applySwapInterval();
+    remote_.configure(cfg_.globals.pi.webRemote && opts_.saver != SaverMode::Preview, cfg_.globals.pi.webRemotePort);
+    audio_.setEnabled(cfg_.globals.pi.audioReactive && opts_.saver != SaverMode::Preview);
     mode_ = modes_.at(cfg_.activeMode).get();
     loadSequence();  // builds the active mode once the image list is known
     cursorShown_ = opts_.saver == SaverMode::Config || (opts_.windowed && opts_.saver == SaverMode::None);
@@ -175,10 +191,27 @@ bool App::initWindow() {
             window_ = SDL_CreateWindowFrom(previewChild_);
         } else if (opts_.saver == SaverMode::Run ||
                    (!opts_.windowed && caps::kDesktop && opts_.saver != SaverMode::Config)) {
-            // Borderless fullscreen on the primary display (the driver promotes it to a flip model
-            // swap chain, so vsync and VRR behave like exclusive fullscreen).
-            window_ = SDL_CreateWindow("Image Tunnel", primary.x, primary.y, primary.w, primary.h,
-                                       SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
+            if (opts_.saver == SaverMode::Run && cfg_.globals.pi.multiMonitorAll && SDL_GetNumVideoDisplays() > 1) {
+                // Span across all monitors in multi-monitor screensaver mode.
+                int minX = primary.x, minY = primary.y;
+                int maxX = primary.x + primary.w, maxY = primary.y + primary.h;
+                for (int i = 1; i < SDL_GetNumVideoDisplays(); ++i) {
+                    SDL_Rect b;
+                    if (SDL_GetDisplayBounds(i, &b) == 0) {
+                        minX = std::min(minX, b.x);
+                        minY = std::min(minY, b.y);
+                        maxX = std::max(maxX, b.x + b.w);
+                        maxY = std::max(maxY, b.y + b.h);
+                    }
+                }
+                window_ = SDL_CreateWindow("Image Tunnel", minX, minY, maxX - minX, maxY - minY,
+                                           SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP |
+                                               SDL_WINDOW_ALLOW_HIGHDPI);
+            } else {
+                // Borderless fullscreen on the primary display (driver promotes it to flip-model).
+                window_ = SDL_CreateWindow("Image Tunnel", primary.x, primary.y, primary.w, primary.h,
+                                           SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
+            }
         } else if (opts_.saver == SaverMode::Config || opts_.windowed) {
             const int w = opts_.saver == SaverMode::Config ? primary.w * 7 / 10 : 1280;
             const int h = opts_.saver == SaverMode::Config ? primary.h * 7 / 10 : 720;
@@ -217,7 +250,7 @@ bool App::initWindow() {
     if (SDL_GetCurrentDisplayMode(display, &mode) == 0 && mode.refresh_rate > 0) refreshHz_ = mode.refresh_rate;
     std::printf("[app] %s | %s | %dx%d @ %.0f Hz\n", reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
                 reinterpret_cast<const char*>(glGetString(GL_VERSION)), screenW_, screenH_, refreshHz_);
-    if (opts_.saver == SaverMode::Run) createBlankWindows();
+    if (opts_.saver == SaverMode::Run && !cfg_.globals.pi.multiMonitorAll) createBlankWindows();
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     return true;
 }
@@ -239,10 +272,14 @@ void App::createBlankWindows() {
 }
 
 void App::shutdown() {
+    remote_.stop();
+    audio_.setEnabled(false);
     // GL objects must go before the context.
     modes_.clear();
     mode_ = nullptr;
     maze_ = nullptr;
+    if (living_) living_->release();
+    living_.reset();
     streamer_.reset();
     loader_.reset();  // joins workers; pending callbacks are dropped
     thermal_.reset();
@@ -382,6 +419,7 @@ void App::loadSequence() {
         rebuildMode();
         return;
     }
+    syncLivingFrames();
     if (!customFiles_.empty()) {
         keys = customFiles_;
     } else if (g.pi.useLocalFolder && !g.pi.localFolder.empty()) {
@@ -422,36 +460,48 @@ VideoGrabOptions grabOptions(const PiSettings& pi) {
     o.minLengthSec = pi.videoMinLengthSec;
     o.rejectBlack = pi.videoRejectBlack;
     o.cropLetterbox = pi.videoCropLetterbox;
+    o.hdrToneMap = pi.videoHdrToneMap;
+    o.keyframeOnly = pi.videoKeyframeOnly;
+    o.hwAccel = pi.videoHwAccel;
     return o;
 }
 }  // namespace
 
+void App::syncLivingFrames() {
+    if (!living_) return;
+    const auto& pi = cfg_.globals.pi;
+    const bool on = videoActive_ && pi.livingFrames && caps::kDesktop && opts_.saver != SaverMode::Preview;
+    living_->configure(on, pi.livingFramesCount, on ? videoIndex_ : nullptr, grabOptions(pi), cfg_.cur().anisotropyLevel);
+}
+
 bool App::startVideoSequence() {
     const auto& pi = cfg_.globals.pi;
-    if (!pi.useVideoFolder || pi.videoFolder.empty()) return false;
+    if (!pi.useVideoFolder || pi.videoFolder.empty()) {
+        syncLivingFrames();
+        return false;
+    }
     if (!videoIndex_) {
-        // Next to the download cache: %LOCALAPPDATA%\ImageTunnel\cache\videoindex.json
         videoIndex_ = std::make_shared<VideoIndex>(opts_.cacheDir + "/videoindex.json");
         videoSource_ = std::make_shared<VideoSource>(videoIndex_);
     }
     videoSource_->setOptions(grabOptions(pi));
-    videoIndex_->setRoot(pi.videoFolder);  // saved list now (if any), rescan in the background
+    videoIndex_->setRoot(pi.videoFolder);
     videoGen_ = videoIndex_->generation();
-    // Warm-start pool: frames saved by earlier runs for this folder are shown first.
     char hash[32];
     std::snprintf(hash, sizeof(hash), "%016llx",
                   static_cast<unsigned long long>(std::hash<std::string>{}(pi.videoFolder)));
     auto pooled = videoSource_->setPool(opts_.cacheDir + "/videoframes/" + hash);
     std::printf("[video] %zu saved frames for a quick start\n", pooled.size());
-    videoActive_ = true;  // before setSequence + configureStreamer: picks the video reserve
+    videoActive_ = true;
     streamer_->setSequence(videoSource_, videoIndex_->usable(pi.videoMinLengthSec), std::move(pooled));
+    syncLivingFrames();
     return true;
 }
 
 void App::updateVideo() {
     if (!videoActive_) return;
     const uint64_t gen = videoIndex_->generation();
-    if (gen != videoGen_) {  // a scan finished: swap in the new list without dropping what's on screen
+    if (gen != videoGen_) {
         videoGen_ = gen;
         auto keys = videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec);
         streamer_->replaceKeys(std::move(keys));
@@ -463,6 +513,7 @@ void App::applyVideoOptions() {
     if (!videoSource_) return;
     videoSource_->setOptions(grabOptions(cfg_.globals.pi));
     if (videoActive_) streamer_->replaceKeys(videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec));
+    syncLivingFrames();
 }
 
 std::string App::videoStatus(bool forOverlay) const {
@@ -491,6 +542,7 @@ std::string App::videoStatus(bool forOverlay) const {
     return s;
 }
 #else
+void App::syncLivingFrames() {}
 bool App::startVideoSequence() { return false; }
 void App::updateVideo() {}
 void App::applyVideoOptions() {}
@@ -640,6 +692,27 @@ void App::applyActions(const UiActions& a) {
         loadSequence();  // image resolution may have changed
         return;
     }
+    if (a.moodChanged && applyMoodPreset(cfg_, cfg_.globals.pi.moodPreset)) {
+        cfg_.clampToPlatform();
+        if (mode_->usesMovingLights()) lights_.setup(cfg_.cur());
+        if (maze_) maze_->resetSpotColors();
+        ui_.toast("Mood preset: " + cfg_.globals.pi.moodPreset);
+    }
+    if (a.remoteChanged) {
+        cfg_.clampToPlatform();
+        remote_.configure(cfg_.globals.pi.webRemote && opts_.saver != SaverMode::Preview, cfg_.globals.pi.webRemotePort);
+        if (remote_.running()) ui_.toast("Web remote listening on port " + std::to_string(remote_.port()));
+        else if (!cfg_.globals.pi.webRemote) ui_.toast("Web remote stopped");
+    }
+    if (a.audioChanged) {
+        audio_.setEnabled(cfg_.globals.pi.audioReactive && opts_.saver != SaverMode::Preview);
+    }
+    if (a.togglePause) {
+        paused_ = !paused_;
+        ui_.toast(paused_ ? "Paused" : "Resumed", 1.5f);
+    }
+    if (a.nextMode) triggerNextMode();
+    if (a.favoriteCurrent) favoriteCurrent();
     if (a.sourceChanged) {
         applySource();
         if (maze_) maze_->reloadMaterials();
@@ -786,7 +859,30 @@ void App::handleEvents() {
                 const bool alt = (e.key.keysym.mod & KMOD_ALT) != 0;
                 if (k == SDLK_h) ui_.settingsVisible = !ui_.settingsVisible;
                 else if (k == SDLK_p) cfg_.globals.showStats = !cfg_.globals.showStats;
-                else if (k == SDLK_r && !ctrl) reloadFromServer();
+                else if (k == SDLK_i) cfg_.globals.pi.showNowPlaying = !cfg_.globals.pi.showNowPlaying;
+                else if (k == SDLK_SPACE) {
+                    paused_ = !paused_;
+                    ui_.toast(paused_ ? "Paused" : "Resumed", 1.5f);
+                } else if (k == SDLK_n) {
+                    triggerNextMode();
+                } else if (k == SDLK_f) {
+                    favoriteCurrent();
+                } else if (k == SDLK_1) {
+                    cfg_.globals.pi.randomMode = false;
+                    switchMode("floating");
+                } else if (k == SDLK_2) {
+                    cfg_.globals.pi.randomMode = false;
+                    switchMode("tunnel");
+                } else if (k == SDLK_3) {
+                    cfg_.globals.pi.randomMode = false;
+                    switchMode("grid");
+                } else if (k == SDLK_4) {
+                    cfg_.globals.pi.randomMode = false;
+                    switchMode("maze");
+                } else if (k == SDLK_5) {
+                    cfg_.globals.pi.randomMode = !cfg_.globals.pi.randomMode;
+                    ui_.toast(cfg_.globals.pi.randomMode ? "Random mode ON" : "Random mode OFF", 1.8f);
+                } else if (k == SDLK_r && !ctrl) reloadFromServer();
                 else if (k == SDLK_F11 || (k == SDLK_RETURN && alt)) toggleFullscreen();
                 else if (k == SDLK_q && ctrl) {
                     running_ = false;
@@ -803,21 +899,143 @@ void App::handleEvents() {
     }
 }
 
-// Random mode: after `randomInterval` seconds of a loaded mode, fade to black, switch to a different
-// mode, and fade back in once it has loaded. Returns true if the mode was switched this frame.
+void App::favoriteCurrent() {
+    const std::string item = !ctx_->frontLabel.empty() ? ctx_->frontLabel : streamer_->lastTakenKey();
+    if (item.empty()) {
+        ui_.toast("Nothing to favorite yet");
+        return;
+    }
+    std::error_code ec;
+    fs::create_directories(opts_.configDir, ec);
+    const std::string path = opts_.configDir + "/favorites.txt";
+    std::ofstream f(path, std::ios::app);
+    if (f) {
+        f << item;
+        if (!ctx_->frontKey.empty() && ctx_->frontKey != item) f << "\t" << ctx_->frontKey;
+        f << "\n";
+        ui_.toast("Saved favorite: " + item);
+    } else {
+        ui_.toast("Could not write " + path);
+    }
+}
+
+void App::triggerNextMode() {
+    std::string next = pickRandomNext();
+    if (next.empty()) {
+        const auto& names = Config::modeNames();
+        auto it = std::find(names.begin(), names.end(), cfg_.activeMode);
+        next = (it != names.end() && std::next(it) != names.end()) ? *std::next(it) : names.front();
+    }
+    randomNext_ = next;
+    if (cfg_.globals.pi.randomTransition == "crossfade") {
+        captureCrossfade_ = true;
+    } else {
+        randomPhase_ = RandomPhase::Out;
+    }
+}
+
+void App::pollWebRemote() {
+    if (!remote_.running()) return;
+    if (frameIndex_ % 15 == 0) {
+        RemoteSnapshot rs;
+        rs.activeMode = cfg_.activeMode;
+        rs.randomMode = cfg_.globals.pi.randomMode;
+        rs.paused = paused_;
+        rs.fps = stats_.fps();
+        rs.gpuMs = stats_.gpuMs();
+        rs.tempC = thermal_->temperatureC();
+        rs.nowPlaying = !ctx_->frontLabel.empty() ? ctx_->frontLabel : streamer_->lastTakenKey();
+        rs.qualityPreset = cfg_.globals.pi.qualityPreset;
+        rs.moodPreset = cfg_.globals.pi.moodPreset;
+        rs.chaos = cfg_.globals.fx.chaos;
+        rs.speed = cfg_.cur().cameraSpeed;
+        rs.fxEnabled = cfg_.globals.fx.enabled;
+        rs.adaptivePalette = cfg_.globals.pi.adaptivePalette;
+        rs.volumetricLights = cfg_.globals.pi.volumetricLights;
+        rs.tunnelCurve = cfg_.globals.pi.tunnelCurve;
+        rs.hdrPipeline = cfg_.globals.pi.hdrPipeline;
+        remote_.publishState(rs);
+    }
+    for (const auto& cmd : remote_.pollCommands()) {
+        if (cmd.type == "pause") {
+            paused_ = !paused_;
+        } else if (cmd.type == "next_mode") {
+            triggerNextMode();
+        } else if (cmd.type == "favorite") {
+            favoriteCurrent();
+        } else if (cmd.type == "save") {
+            saveConfig();
+        } else if (cmd.type == "switch_mode") {
+            if (cmd.value == "random") {
+                cfg_.globals.pi.randomMode = true;
+            } else if (modes_.count(cmd.value)) {
+                cfg_.globals.pi.randomMode = false;
+                switchMode(cmd.value);
+            }
+        } else if (cmd.type == "mood") {
+            if (applyMoodPreset(cfg_, cmd.value)) {
+                cfg_.clampToPlatform();
+                if (mode_->usesMovingLights()) lights_.setup(cfg_.cur());
+                if (maze_) maze_->resetSpotColors();
+            }
+        } else if (cmd.type == "config_patch" && cmd.patch.is_object()) {
+            const auto& j = cmd.patch;
+            if (j.contains("speed") && j["speed"].is_number())
+                cfg_.cur().cameraSpeed = std::clamp(j["speed"].get<double>(), 0.1, 4.0);
+            if (j.contains("chaos") && j["chaos"].is_number())
+                cfg_.globals.fx.chaos = std::clamp(j["chaos"].get<double>(), 0.0, 1.0);
+            if (j.contains("fxEnabled") && j["fxEnabled"].is_boolean()) {
+                cfg_.globals.fx.enabled = j["fxEnabled"].get<bool>();
+                if (mode_->usesMovingLights()) lights_.setup(cfg_.cur());
+            }
+            if (j.contains("adaptivePalette") && j["adaptivePalette"].is_boolean())
+                cfg_.globals.pi.adaptivePalette = j["adaptivePalette"].get<bool>();
+            if (j.contains("volumetricLights") && j["volumetricLights"].is_boolean())
+                cfg_.globals.pi.volumetricLights = j["volumetricLights"].get<bool>();
+            if (j.contains("tunnelCurve") && j["tunnelCurve"].is_boolean())
+                cfg_.globals.pi.tunnelCurve = j["tunnelCurve"].get<bool>();
+            if (j.contains("hdrPipeline") && j["hdrPipeline"].is_boolean())
+                cfg_.globals.pi.hdrPipeline = j["hdrPipeline"].get<bool>();
+        }
+    }
+}
+
+void App::updateAdaptivePalette(float dt) {
+    if (ctx_->sampleAccentCount > 0) {
+        const glm::vec3 avg = ctx_->sampleAccentSum / static_cast<float>(ctx_->sampleAccentCount);
+        const float k = std::min(1.0f, dt * 0.85f);
+        ctx_->accentColor = glm::mix(ctx_->accentColor, glm::clamp(avg, glm::vec3(0.04f), glm::vec3(1.0f)), k);
+    }
+    if (cfg_.globals.pi.adaptivePalette) {
+        const float s = static_cast<float>(cfg_.globals.pi.adaptiveStrength);
+        // Very subtle deep obsidian tint in linear space (0.0018 linear ~= 6/255 sRGB).
+        gfx_->fogColor = ctx_->accentColor * (0.0018f * s);
+    } else {
+        gfx_->fogColor = glm::vec3(0.0f);
+    }
+}
+
+// Random mode: supports "fade" (to black), "crossfade" (seamless dissolve from captured frame),
+// and "warp" (radial zoom/bloom swell).
 bool App::updateRandomMode(float dt, bool loading) {
-    constexpr float kFade = 0.6f;
     const auto& pi = cfg_.globals.pi;
+    const bool crossfade = pi.randomTransition == "crossfade";
+    const float fadeDur = crossfade ? 0.9f : 0.6f;
     if (randomPhase_ == RandomPhase::None) {
         if (pi.randomMode && !loading && readySince_ >= 0 && time_ - readySince_ >= pi.randomInterval) {
             randomNext_ = pickRandomNext();
-            if (randomNext_.empty()) readySince_ = time_ - static_cast<float>(pi.randomInterval) + 5.0f;  // retry in 5 s
-            else randomPhase_ = RandomPhase::Out;
+            if (randomNext_.empty()) {
+                readySince_ = time_ - static_cast<float>(pi.randomInterval) + 5.0f;
+            } else if (crossfade) {
+                captureCrossfade_ = true;  // snapshot current frame at end of render, then switch seamlessly
+            } else {
+                randomPhase_ = RandomPhase::Out;
+            }
         }
         return false;
     }
     if (randomPhase_ == RandomPhase::Out) {
-        randomFade_ = std::min(1.0f, randomFade_ + dt / kFade);
+        randomFade_ = std::min(1.0f, randomFade_ + dt / fadeDur);
         if (randomFade_ < 1.0f) return false;
         const std::string next = randomNext_;
         std::printf("[app] random: %s -> %s\n", cfg_.activeMode.c_str(), next.c_str());
@@ -825,9 +1043,12 @@ bool App::updateRandomMode(float dt, bool loading) {
         randomPhase_ = RandomPhase::In;
         return true;
     }
-    if (!loading) {  // RandomPhase::In: hold black until the new mode is ready
-        randomFade_ = std::max(0.0f, randomFade_ - dt / kFade);
-        if (randomFade_ <= 0.0f) randomPhase_ = RandomPhase::None;
+    if (!loading) {
+        randomFade_ = std::max(0.0f, randomFade_ - dt / fadeDur);
+        if (randomFade_ <= 0.0f) {
+            randomPhase_ = RandomPhase::None;
+            target_->clearSnapshot();
+        }
     }
     return false;
 }
@@ -893,15 +1114,16 @@ void App::frame() {
     const float frameMs = static_cast<float>(seconds(start - lastFrame_) * 1000.0);
     lastFrame_ = start;
     const float dt = std::clamp(frameMs / 1000.0f, 0.0f, 0.1f);
-    time_ += dt;
+    const float simDt = paused_ ? 0.0f : dt;
+    time_ += simDt;
+    ctx_->time = time_;
     ctx_->frameIndex = ++frameIndex_;
 
     if (opts_.saver == SaverMode::Preview && !platform::windowAlive(opts_.previewParent)) {
-        running_ = false;  // the control panel closed or switched screensavers
+        running_ = false;
         return;
     }
 
-    // Logical (rotated) size must be known before events: mouse coordinates are normalised by it.
     int rotation = cfg_.globals.pi.rotation;
     logicalW_ = std::max(1, (rotation == 90 || rotation == 270) ? screenH_ : screenW_);
     logicalH_ = std::max(1, (rotation == 90 || rotation == 270) ? screenW_ : screenH_);
@@ -911,15 +1133,20 @@ void App::frame() {
         relativeMouse_ = wantRelative;
         SDL_SetRelativeMouseMode(wantRelative ? SDL_TRUE : SDL_FALSE);
         cursor_ = glm::vec2(logicalW_, logicalH_) * 0.5f;
-        cursorShown_ = !wantRelative;  // force the visibility update below
+        cursorShown_ = !wantRelative;
     }
 
     handleEvents();
     if (!running_) return;
-    if (rotation != cfg_.globals.pi.rotation) return;  // changed via the settings panel: next frame
+    pollWebRemote();
+    if (!running_) return;
+    if (rotation != cfg_.globals.pi.rotation) return;
 
     loader_->poll();
     updateVideo();
+    audio_.sample(ctx_->audioEnergy, ctx_->audioBeat);
+    if (living_) living_->update(simDt);
+
     const ModeSettings& m = cfg_.cur();
     const auto& pi = cfg_.globals.pi;
     streamer_->update(static_cast<size_t>(pi.uploadBytesPerFrame), m.maxUploadsPerFrame);
@@ -928,52 +1155,125 @@ void App::frame() {
     ctx_->screenH = logicalH_;
     ctx_->maxLightsPerDraw = autoQ_.level() >= 4 ? std::min(2, pi.maxLights) : pi.maxLights;
     ctx_->normalMaps = autoQ_.level() < 3;
+    ctx_->sampleAccentSum = glm::vec3(0.0f);
+    ctx_->sampleAccentCount = 0;
+
     cam_.aspect = static_cast<float>(logicalW_) / std::max(1, logicalH_);
-    // index.html's 75° vertical FOV was designed for landscape, where vertical is the short axis.
-    // In portrait keep 75° across the short (horizontal) axis instead, so the framing matches the
-    // web version and the taller screen shows more, rather than cropping the sides to ~47°.
     cam_.fovDeg = cam_.aspect >= 1.0f
                       ? 75.0f
                       : glm::degrees(2.0f * std::atan(std::tan(glm::radians(37.5f)) / cam_.aspect));
     cam_.farZ = fogFarPlane(static_cast<float>(m.fogDensity));
 
-    mode_->update(dt, time_);
+    mode_->update(simDt, time_);
 
     bool loading = !streamer_->preloaded() || mode_->busy();
     if (!loading && readySince_ < 0) readySince_ = time_;
-    if (updateRandomMode(dt, loading)) loading = !streamer_->preloaded() || mode_->busy();
+    if (updateRandomMode(simDt, loading)) loading = !streamer_->preloaded() || mode_->busy();
+
     const bool stereo = caps::kDesktop && cfg_.globals.useStereo;
-    const bool showStats = cfg_.globals.showStats && !stereo;  // index.html hid stats/minimap in SBS
-    const bool needUi = ui_.settingsVisible || showStats || loading || ui_.toastActive();
+    const bool showStats = cfg_.globals.showStats && !stereo;
+    const bool noSource = sourceSpec_.empty() && customFiles_.empty() && !pi.useLocalFolder && !videoActive_;
+    const bool showWelcome = noSource && !ui_.settingsVisible && opts_.saver != SaverMode::Run &&
+                             opts_.saver != SaverMode::Preview;
+    const bool showNow = (pi.showNowPlaying || paused_) && !stereo && opts_.saver != SaverMode::Preview;
+    const bool needUi = ui_.settingsVisible || showStats || loading || showWelcome || showNow || ui_.toastActive();
     const float squish = mode_->frameSquish();
 
-    // Rotated monitor: normally the rotation is folded into the projection (no extra pass). ImGui
-    // (and the SBS split / flip squeeze) can't be done that way, so then the frame is composed in a
-    // logical-size buffer and copied to the window rotated / squeezed (one extra full-screen pass).
     const bool composed = (rotation != 0 && (needUi || stereo)) || squish < 0.999f;
     const glm::mat4 clipRot = (rotation != 0 && !composed) ? screenRotation(rotation) : glm::mat4(1.0f);
     cam_.clipRotation = clipRot;
     gfx_->overlayRotation = clipRot;
 
-    // ---- 3D scene (possibly scaled / multisampled)
+    const bool wantDof = caps::kDesktop && pi.dofEnabled && cfg_.activeMode == "floating" && !stereo;
+
+    // ---- 3D scene (linear HDR or SDR, scaled / MSAA)
     gpuTimer_->begin();
     gfx_->drawCalls = 0;
-    if (composed) target_->begin(logicalW_, logicalH_, effectiveRenderScale(), pi.msaa, true);
-    else target_->begin(screenW_, screenH_, effectiveRenderScale(), pi.msaa, false);
-    glClearColor(0, 0, 0, 1);
+    if (composed) target_->begin(logicalW_, logicalH_, effectiveRenderScale(), pi.msaa, true, pi.hdrPipeline, wantDof);
+    else target_->begin(screenW_, screenH_, effectiveRenderScale(), pi.msaa, false, pi.hdrPipeline, wantDof);
+    gfx_->hdrOut = target_->isHdr();
+
+    const glm::vec3 clearCol = target_->isHdr() ? gfx_->fogColor : glm::pow(glm::max(gfx_->fogColor, glm::vec3(0.0f)), glm::vec3(1.0f / 2.2f));
+    glClearColor(clearCol.r, clearCol.g, clearCol.b, 1.0f);
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     renderScene(stereo);
     glDisable(GL_CULL_FACE);
-    target_->endScene();  // the overlay surface (window, or the composition buffer) is now bound
-    if (mode_->usesMovingLights() && cfg_.globals.fx.enabled && cfg_.globals.fx.bloom) {
-        if (!bloom_) {
-            bloom_ = std::make_unique<Bloom>();
-            if (!bloom_->init()) cfg_.globals.fx.bloom = false;
+
+    updateAdaptivePalette(dt);
+
+    // ---- Bloom & Post-processing (HDR tone map, sharpened resolve, DoF, crossfade/warp, dither)
+    const bool wantBloom =
+        cfg_.globals.fx.bloom && ((mode_->usesMovingLights() && cfg_.globals.fx.enabled) || target_->isHdr());
+    if (!target_->isDirect()) {
+        target_->resolveScene();
+        GLuint bloomTex = 0;
+        if (wantBloom) {
+            if (!bloom_) {
+                bloom_ = std::make_unique<Bloom>();
+                if (!bloom_->init()) cfg_.globals.fx.bloom = false;
+            }
+            if (cfg_.globals.fx.bloom) {
+                const float thresh = target_->isHdr() ? 1.0f : 0.78f;
+                bloomTex = bloom_->build(*gfx_, target_->sceneTexture(), target_->width(), target_->height(),
+                                         target_->isHdr(), thresh);
+            }
         }
-        if (cfg_.globals.fx.bloom) bloom_->apply(*gfx_);
+        target_->bindOverlaySurface();
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+
+        PostParams pp;
+        pp.sceneTex = target_->sceneTexture();
+        pp.bloomTex = bloomTex;
+        pp.depthTex = wantDof ? target_->sceneDepthTexture() : 0;
+        pp.sceneW = target_->width();
+        pp.sceneH = target_->height();
+        pp.hdrIn = target_->isHdr();
+        pp.supersampled = target_->isSupersampled();
+        pp.bloomStrength = (target_->isHdr() ? 0.55f : 0.65f) +
+                           ctx_->audioEnergy * static_cast<float>(pi.audioSensitivity) * 0.25f;
+        pp.toneMap = pi.toneMap == "agx" ? 1 : pi.toneMap == "pbr_neutral" ? 2 : pi.toneMap == "aces" ? 3 : 0;
+        pp.exposure = static_cast<float>(pi.exposure);
+        pp.dofStrength = wantDof ? static_cast<float>(pi.dofStrength) : 0.0f;
+        pp.dofFocus = 240.0f;
+        pp.nearZ = cam_.nearZ;
+        pp.farZ = cam_.farZ;
+        if (pi.randomTransition == "crossfade" && randomPhase_ == RandomPhase::In && target_->hasSnapshot()) {
+            pp.prevTex = target_->snapshotTexture();
+            pp.crossfade = smoothstep01(randomFade_);
+        }
+        float warp = mode_->frameWarp();
+        if (pi.randomTransition == "warp" && randomFade_ > 0.0f) warp = std::max(warp, smoothstep01(randomFade_));
+        pp.warp = warp;
+        gfx_->drawPost(pp);
+    } else {
+        target_->bindOverlaySurface();
+        if (wantBloom) {
+            if (!bloom_) {
+                bloom_ = std::make_unique<Bloom>();
+                if (!bloom_->init()) cfg_.globals.fx.bloom = false;
+            }
+            if (cfg_.globals.fx.bloom) bloom_->applyDirect(*gfx_);
+        }
+    }
+    gfx_->hdrOut = false;
+
+    // Crossfade transition snapshot: capture resolved LDR scene right before switching modes.
+    if (captureCrossfade_) {
+        GLint curFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &curFbo);
+        const int capW = composed ? logicalW_ : screenW_;
+        const int capH = composed ? logicalH_ : screenH_;
+        target_->captureSnapshot(capW, capH, static_cast<GLuint>(curFbo));
+        captureCrossfade_ = false;
+        const std::string next = randomNext_;
+        std::printf("[app] random crossfade: %s -> %s\n", cfg_.activeMode.c_str(), next.c_str());
+        switchMode(next);
+        randomFade_ = 1.0f;
+        randomPhase_ = RandomPhase::In;
     }
 
     // ---- 2D overlays at native resolution
@@ -981,17 +1281,20 @@ void App::frame() {
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     if (!stereo) mode_->renderOverlay();
-    if (randomFade_ > 0.0f)
+    if (randomFade_ > 0.0f && pi.randomTransition == "fade")
         gfx_->drawRect2D(0, 0, static_cast<float>(logicalW_), static_cast<float>(logicalH_), {0, 0, 0, randomFade_},
                          logicalW_, logicalH_);
 
     if (needUi && opts_.saver != SaverMode::Preview) {
         ui_.beginFrame(logicalW_, logicalH_);
-        if (loading) {
+        UiActions welcomeActions;
+        if (showWelcome) {
+            welcomeActions = ui_.welcomeOverlay();
+        } else if (loading) {
             std::string title = "Loading...";
             std::string sub;
-            if (sourceSpec_.empty() && customFiles_.empty() && !pi.useLocalFolder && !videoActive_)
-                sub = caps::kDesktop ? "No image source set: open the screensaver settings and enter one"
+            if (noSource)
+                sub = caps::kDesktop ? "No image source set: open Settings (H) to choose one"
                                      : "No image source set (--source)";
             else if (videoActive_ && streamer_->sequenceSize() == 0) {
                 sub = videoStatus(true);
@@ -1004,6 +1307,16 @@ void App::frame() {
                       std::to_string(streamer_->preloadTarget());
             ui_.loadingOverlay(title, sub);
         }
+        auto resolveLabel = [&](const std::string& raw) -> std::string {
+            if (raw.empty()) return {};
+            const std::string file = raw.substr(raw.find_last_of("/\\") + 1);
+            auto it = manifest_.find(file);
+            return it != manifest_.end() ? it->second : file;
+        };
+        const std::string nowLabel =
+            !ctx_->frontLabel.empty() ? resolveLabel(ctx_->frontLabel) : resolveLabel(streamer_->lastTakenKey());
+        if (showNow) ui_.nowPlayingOverlay(nowLabel, paused_);
+
         if (showStats) {
             StatsInfo info;
             info.frames = &stats_;
@@ -1020,6 +1333,8 @@ void App::frame() {
             info.source = videoActive_ ? streamer_->source()->describe()
                           : sourceSpec_.empty() ? "(none)" : source_->describe();
             info.offline = !videoActive_ && source_->isOffline();
+            info.hdrActive = target_->isHdr();
+            info.livingClips = living_ ? living_->activeClipCount() : 0;
 #if defined(IT_VIDEO)
             if (videoActive_) {
                 const auto vs = videoSource_->stats();
@@ -1039,10 +1354,7 @@ void App::frame() {
                                   " s\n" + info.modeStatus;
             }
             info.lastError = streamer_->lastError();
-            const std::string& key = streamer_->lastTakenKey();
-            const std::string file = key.substr(key.find_last_of("/\\") + 1);
-            auto it = manifest_.find(file);
-            info.lastImage = it != manifest_.end() ? it->second : file;
+            info.lastImage = nowLabel;
             info.renderW = target_->width();
             info.renderH = target_->height();
             ui_.statsOverlay(info);
@@ -1051,19 +1363,27 @@ void App::frame() {
         pc.configMode = opts_.saver == SaverMode::Config;
         pc.windowed = opts_.saver == SaverMode::Config || opts_.windowed || !caps::kDesktop;
         pc.hasCustomFiles = !customFiles_.empty();
+        pc.paused = paused_;
+        pc.remoteRunning = remote_.running();
+        pc.remotePort = remote_.port();
+        if (maze_) {
+            pc.mazeTex[0] = maze_->materialColorTex(0);
+            pc.mazeTex[1] = maze_->materialColorTex(1);
+            pc.mazeTex[2] = maze_->materialColorTex(2);
+        }
         if (caps::kVideo && ui_.settingsVisible) pc.videoStatus = videoStatus(false);
         pc.pacing = caps::kDesktop ? pacer_.description() : std::string();
         const UiActions actions = ui_.settingsPanel(cfg_, gl::maxAnisotropy(), pc);
         ui_.drawToast();
         ui_.endFrame();
+        if (welcomeActions.browseLocalFolder || welcomeActions.browseVideoFolder) applyActions(welcomeActions);
         applyActions(actions);
     }
     glDisable(GL_BLEND);
 
-    // Pointer only while the settings panel is open. Rotated: SDL's cursor can't follow the
-    // rotation, so ImGui draws it (inside the rotated UI) instead.
-    ui_.setSoftwareCursor(relativeMouse_ && ui_.settingsVisible);
-    const bool sdlCursor = ui_.settingsVisible && !relativeMouse_ && opts_.saver != SaverMode::Run;
+    const bool interactiveUi = ui_.settingsVisible || showWelcome;
+    ui_.setSoftwareCursor(relativeMouse_ && interactiveUi);
+    const bool sdlCursor = interactiveUi && !relativeMouse_ && opts_.saver != SaverMode::Run;
     if (sdlCursor != cursorShown_) {
         SDL_ShowCursor(sdlCursor ? SDL_ENABLE : SDL_DISABLE);
         cursorShown_ = sdlCursor;

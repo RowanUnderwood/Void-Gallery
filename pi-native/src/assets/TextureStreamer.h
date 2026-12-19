@@ -22,6 +22,7 @@ struct GpuTexture {
     int height = 0;
     bool hasAlpha = false;
     float opaque[4] = {0.0f, 0.0f, 1.0f, 1.0f};  // u0, v0, u1, v1 of the visible pixels
+    glm::vec3 avgColor{0.5f};                    // linear accent RGB for adaptive atmosphere
     size_t bytes = 0;
     std::string key;
     std::string label;  // display name if the key isn't one (video frames)

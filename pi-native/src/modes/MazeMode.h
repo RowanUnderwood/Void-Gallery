@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "fx/Particles.h"
 #include "modes/MazeGen.h"
 #include "modes/Mode.h"
 
@@ -27,11 +28,15 @@ public:
     std::string status() const override;
     bool usesMovingLights() const override { return false; }
     float frameSquish() const override;
+    float frameWarp() const override;
 
     void syncMaterials();               // (re)load wall/floor/ceiling textures if the config changed
     void reloadMaterials();             // force reload (e.g. image source changed)
     void setAnisotropy(int level);
     void resetSpotColors();             // light colour mode changed
+    GLuint materialColorTex(int surface) const {
+        return (surface >= 0 && surface < kSurfaceCount) ? mats_[surface].color : 0;
+    }
 
 private:
     enum Surface { kWall = 0, kFloor, kCeiling, kSurfaceCount };
@@ -40,6 +45,7 @@ private:
         GLuint color = 0;
         GLuint normal = 0;
         GLuint rough = 0;   // desktop only (roughness maps)
+        GLuint ao = 0;      // optional AmbientOcclusion map
         int pending = 0;
         uint64_t token = 0;
     };
@@ -65,6 +71,8 @@ private:
         enum Phase { Idle, Moving, Turning } phase = Idle;
         float progress = 1.0f;
         float headBob = 0.0f;
+        float glanceYaw = 0.0f;   // curator nav style: subtle look toward nearby painting
+        float glancePitch = 0.0f;
         glm::vec3 startPos{0.0f}, endPos{0.0f};
         glm::quat startQ{1, 0, 0, 0}, endQ{1, 0, 0, 0};
     };
@@ -79,8 +87,10 @@ private:
     void startMoving();
     void updateNav(float dt);
     void updateSpots(float dt);
+    void updateDust(float dt);
     void startRegen();
     void ensureShadowTarget(int size, int layers);
+    void invalidateShadowCache();
     glm::mat4 renderShadow(int layer, const glm::vec3& lightPos, const glm::vec3& target, const glm::vec3& up);
     glm::vec3 spotPosition(const Painting& p) const;
     glm::vec3 exitPosition() const;
@@ -96,6 +106,8 @@ private:
     std::vector<Task> tasks_;
     bool framesDirty_ = false;
     std::array<Spot, caps::kMaxSpots> spots_;
+    fx::ParticleSystem dust_;
+    float dustAcc_ = 0.0f;
 
     int exitRow_ = 1, exitCol_ = 1;
     bool exitVisible_ = false;
@@ -105,12 +117,19 @@ private:
     Regen regen_ = Regen::None;
     float fade_ = 0.0f;
 
-    // Shadow maps: one GL_TEXTURE_2D_ARRAY depth texture, one layer per shadowed spotlight.
+    // Static shadow map cache: each layer caches one painting's spotlight until reassigned or settings change.
     GLuint shadowFbo_ = 0, shadowTex_ = 0;
     int shadowSize_ = 0, shadowLayers_ = 0;
-    uint64_t shadowFrame_ = ~0ull;            // shadow maps are rendered once per frame (stereo renders twice)
+    uint64_t shadowFrame_ = ~0ull;
+    uint64_t mazeGen_ = 0;
     int spotShadow_[caps::kShaderSpots] = {};
     glm::mat4 shadowMats_[caps::kShaderSpots];
+    int cachedLayerPainting_[caps::kShaderSpots] = {-1, -1, -1, -1, -1, -1};
+    glm::mat4 cachedLayerMat_[caps::kShaderSpots];
+    uint64_t cachedMazeGen_ = 0;
+    float cachedSpotAngle_ = -1.0f;
+    float cachedSpotHeight_ = -1.0f;
+    int cachedShadowRes_ = 0;
 };
 
 }  // namespace it

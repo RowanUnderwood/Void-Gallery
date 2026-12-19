@@ -1,7 +1,6 @@
 #pragma once
-// GLSL ES 3.00 sources. Lighting reproduces three.js r160 conventions (physically based light
-// falloff, BRDF_Lambert = albedo / PI, sRGB output, then exp2 fog in output space) so existing
-// config values (lightIntensity 1500, ambientIntensity 0.5, ...) look the same as in index.html.
+// GLSL ES 3.00 sources (rewritten to #version 330 core + #define IT_DESKTOP_GL 1 on desktop).
+// Supports both linear HDR rendering (tone-mapped + dithered in kPostFS) and legacy SDR fallback.
 
 namespace it::shaders {
 
@@ -9,21 +8,66 @@ namespace it::shaders {
 #define IT_GLSL_COMMON                                                                          \
     "const float PI = 3.141592653589793;\n"                                                     \
     "vec3 linearToSrgb(vec3 c) {\n"                                                             \
-    "  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));\n" \
+    "  c = max(c, vec3(0.0));\n"                                                                \
+    "  return mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));\n" \
     "}\n"                                                                                       \
+    "vec3 srgbToLin(vec3 c) {\n"                                                                \
+    "  c = max(c, vec3(0.0));\n"                                                                \
+    "  return mix(c / 12.92, pow(max((c + 0.055) / 1.055, vec3(1e-6)), vec3(2.4)), step(vec3(0.04045), c));\n" \
+    "}\n"                                                                                       \
+    "float safePow(float x, float y) { return x > 1e-6 ? pow(x, y) : 0.0; }\n"                  \
     "float distanceFalloff(float d, float cutoff) {\n"                                          \
     "  float f = 1.0 / max(d * d, 0.01);\n"                                                     \
     "  if (cutoff > 0.0) { float r = d / cutoff; float w = clamp(1.0 - r * r * r * r, 0.0, 1.0); f *= w * w; }\n" \
     "  return f;\n"                                                                             \
     "}\n"                                                                                       \
-    "vec3 applyFog(vec3 c, float density, float depth) {\n"                                     \
+    "vec3 applyFogColor(vec3 c, vec3 fogCol, float density, float depth) {\n"                   \
     "  float f = 1.0 - exp(-density * density * depth * depth);\n"                             \
-    "  return mix(c, vec3(0.0), clamp(f, 0.0, 1.0));\n"                                         \
+    "  return mix(c, fogCol, clamp(f, 0.0, 1.0));\n"                                            \
+    "}\n"                                                                                       \
+    "float ign(vec2 p) {\n"                                                                     \
+    "  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));\n"               \
+    "}\n"
+
+#define IT_GLSL_LIGHT_UBO                                                                       \
+    "layout(std140) uniform LightBlock {\n"                                                     \
+    "  vec4 uLPosRange[28];\n"                                                                  \
+    "  vec4 uLColorPow[28];\n"                                                                  \
+    "  vec4 uLDirCos[28];\n"                                                                    \
+    "  vec4 uLPenShad[28];\n"                                                                   \
+    "  ivec4 uLCounts;\n"                                                                       \
+    "};\n"
+
+#define IT_GLSL_PCF                                                                             \
+    "float sampleShadowPcf(highp sampler2DArrayShadow smap, vec3 p, float layer, int soft) {\n" \
+    "  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;\n"       \
+    "  float z = p.z - 0.0012;\n"                                                               \
+    "  if (soft == 0) return texture(smap, vec4(p.xy, layer, z));\n"                            \
+    "  vec2 texel = 1.0 / vec2(textureSize(smap, 0).xy);\n"                                     \
+    "  float a = ign(gl_FragCoord.xy) * 6.2831853;\n"                                           \
+    "  float ca = cos(a), sa = sin(a);\n"                                                       \
+    "  mat2 rot = mat2(ca, -sa, sa, ca);\n"                                                     \
+    "#ifdef IT_DESKTOP_GL\n"                                                                    \
+    "  const vec2 POISSON[9] = vec2[9](\n"                                                      \
+    "    vec2(-0.70, -0.35), vec2(0.15, -0.82), vec2(0.74, -0.24),\n"                           \
+    "    vec2(-0.22, 0.14),  vec2(0.32, 0.18),  vec2(-0.80, 0.45),\n"                           \
+    "    vec2(-0.18, 0.78),  vec2(0.56, 0.64),  vec2(0.02, -0.25));\n"                          \
+    "  float sum = 0.0;\n"                                                                      \
+    "  for (int k = 0; k < 9; ++k)\n"                                                           \
+    "    sum += texture(smap, vec4(p.xy + (rot * POISSON[k]) * texel * 2.2, layer, z));\n"      \
+    "  return sum * (1.0 / 9.0);\n"                                                             \
+    "#else\n"                                                                                   \
+    "  const vec2 POISSON4[4] = vec2[4](\n"                                                     \
+    "    vec2(-0.65, -0.35), vec2(0.65, -0.45), vec2(-0.45, 0.65), vec2(0.55, 0.55));\n"        \
+    "  float sum = 0.0;\n"                                                                      \
+    "  for (int k = 0; k < 4; ++k)\n"                                                           \
+    "    sum += texture(smap, vec4(p.xy + (rot * POISSON4[k]) * texel * 1.6, layer, z));\n"     \
+    "  return sum * 0.25;\n"                                                                    \
+    "#endif\n"                                                                                  \
     "}\n"
 
 // ----------------------------------------------------------------------------- card
-// Image cards for floating / tunnel / grid: Lambert, double-sided, up to 8 point lights
-// (caps::kMaxLightsPerDraw: 4 on the Pi, 8 on desktop).
+// Image cards for floating / tunnel / grid: Lambert + subtle bevel + UBO lights + optional wormhole bend.
 inline const char* kCardVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -32,14 +76,22 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform mat3 uUvXform;
+uniform vec2 uBend;  // procedural tunnel wormhole curvature (0,0 = off)
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUv;
+out vec2 vLocalUv;
 out float vFogDepth;
 void main() {
   vec4 w = uModel * vec4(aPos, 1.0);
+  if (abs(uBend.x) + abs(uBend.y) > 1e-6) {
+    float dz = max(0.0, -w.z);
+    float f = dz * dz * 0.00018;
+    w.xy += uBend * f;
+  }
   vWorld = w.xyz;
   vNormal = mat3(uModel) * aNrm;
+  vLocalUv = aUv;
   vUv = (uUvXform * vec3(aUv, 1.0)).xy;
   vec4 mv = uView * w;
   vFogDepth = -mv.z;
@@ -47,35 +99,34 @@ void main() {
 }
 )";
 
-inline const char* kCardFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+inline const char* kCardFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON IT_GLSL_LIGHT_UBO R"(
 uniform sampler2D uTex;
 uniform vec3 uAmbient;
-uniform int uNumLights;
-uniform vec3 uLightPos[8];
-uniform vec3 uLightColor[8];
-uniform float uLightRange[8];
+uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform float uOpacity;
 uniform float uAlphaCut;
 uniform float uBurn;       // Light FX: < 0 intact, 0..1 burning away
+uniform int uHdrOut;       // 1 = linear HDR output, 0 = legacy sRGB
+uniform int uSoftShadows;
+uniform int uBevel;        // 1 = subtle framing bevel edge on opaque cards
+uniform int uUseLightIdx;  // 1 = index LightBlock via uLightIdx (Pi), 0 = iterate all active lights
+uniform int uNumIdx;
+uniform int uLightIdx[8];
 in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
+in vec2 vLocalUv;
 in float vFogDepth;
 out vec4 fragColor;
 #ifdef FX_SPOTS
-// Light FX variant ("cardFx"): any light can be a spotlight, with an optional shadow map.
-uniform vec3 uLightDir[8];
-uniform float uLightCos[8];    // outer cone cosine; < -1.5 = point light
-uniform float uLightPen[8];    // full-brightness cone cosine
-uniform int uLightShadow[8];   // layer in uShadowMaps, -1 = unshadowed
 uniform mat4 uShadowMats[4];
 uniform highp sampler2DArrayShadow uShadowMaps;
-float shadowAt(int layer) {
-  vec4 s = uShadowMats[layer] * vec4(vWorld, 1.0);
+)" IT_GLSL_PCF R"(
+float shadowAt(int layer, vec3 n) {
+  vec4 s = uShadowMats[layer] * vec4(vWorld + n * 0.35, 1.0);
   vec3 p = s.xyz / s.w;
-  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
-  return texture(uShadowMaps, vec4(p.xy, float(layer), p.z - 0.0015));
+  return sampleShadowPcf(uShadowMaps, p, float(layer), uSoftShadows);
 }
 #endif
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -93,34 +144,82 @@ void main() {
     float edge = uBurn * 1.2 - 0.1;
     if (n < edge) discard;
     float d = n - edge;
-    burnGlow = vec3(1.0, 0.45, 0.08) * (1.0 - smoothstep(0.0, 0.06, d)) * 1.6;
-    tex.rgb *= mix(0.15, 1.0, smoothstep(0.03, 0.2, d));  // charred band behind the glowing edge
+    float glowScale = uHdrOut == 1 ? 4.2 : 1.6;
+    burnGlow = vec3(1.0, 0.38, 0.04) * (1.0 - smoothstep(0.0, 0.06, d)) * glowScale;
+    tex.rgb *= mix(0.12, 1.0, smoothstep(0.03, 0.2, d));
   }
   if (a < uAlphaCut) discard;
+  if (uBevel == 1 && tex.a > 0.98) {
+    vec2 e = min(vLocalUv, 1.0 - vLocalUv);
+    float edge = min(e.x, e.y);
+    float frame = smoothstep(0.0, 0.018, edge);
+    tex.rgb *= mix(0.28, 1.0, frame);
+  }
   vec3 n = normalize(vNormal);
   if (!gl_FrontFacing) n = -n;
   vec3 irr = uAmbient;
-  for (int i = 0; i < 8; ++i) {
-    if (i >= uNumLights) break;
-    vec3 L = uLightPos[i] - vWorld;
-    float d = length(L);
-    float k = distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
+#ifdef IT_DESKTOP_GL
+  int count = uLCounts.x;
+  for (int i = 0; i < 28; ++i) {
+    if (i >= count) break;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
+    float d = sqrt(max(d2, 1e-8));
+    vec3 ldir = L / d;
+    float ndl = max(dot(n, ldir), 0.0);
+    if (ndl <= 0.0) continue;
+    float k = distanceFalloff(d, pr.w) * ndl;
 #ifdef FX_SPOTS
-    if (uLightCos[i] > -1.5) {
-      k *= smoothstep(uLightCos[i], uLightPen[i], dot(-L / max(d, 1e-4), uLightDir[i]));
-      if (k > 0.0 && uLightShadow[i] >= 0) k *= shadowAt(uLightShadow[i]);
+    vec4 dc = uLDirCos[i];
+    if (dc.w > -1.5) {
+      vec4 ps = uLPenShad[i];
+      k *= smoothstep(dc.w, ps.x, dot(-ldir, dc.xyz));
+      int sl = int(ps.y + 0.5);
+      if (k > 0.0 && sl >= 0) k *= shadowAt(sl, n);
     }
 #endif
-    irr += uLightColor[i] * k;
+    irr += uLColorPow[i].rgb * k;
   }
-  vec3 c = linearToSrgb(tex.rgb * irr / PI) + burnGlow;
-  fragColor = vec4(applyFog(c, uFogDensity, vFogDepth), a);
+#else
+  // GLES (Pi 5): direct loop over the active lights (<= 8 + flashes) without indirect UBO indexing
+  // so VideoCore VII avoids register spills.
+  int count = min(uLCounts.x, uLCounts.y > 0 ? uLCounts.y : 8);
+  for (int i = 0; i < 8; ++i) {
+    if (i >= count) break;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
+    float d = sqrt(max(d2, 1e-8));
+    vec3 ldir = L / d;
+    float ndl = max(dot(n, ldir), 0.0);
+    if (ndl <= 0.0) continue;
+    float k = distanceFalloff(d, pr.w) * ndl;
+#ifdef FX_SPOTS
+    vec4 dc = uLDirCos[i];
+    if (dc.w > -1.5) {
+      vec4 ps = uLPenShad[i];
+      k *= smoothstep(dc.w, ps.x, dot(-ldir, dc.xyz));
+      int sl = int(ps.y + 0.5);
+      if (k > 0.0 && sl >= 0) k *= shadowAt(sl, n);
+    }
+#endif
+    irr += uLColorPow[i].rgb * k;
+  }
+#endif
+  vec3 lin = tex.rgb * irr / PI + burnGlow;
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(lin, uFogColor, uFogDensity, vFogDepth), a);
+  } else {
+    fragColor = vec4(applyFogColor(linearToSrgb(lin), linearToSrgb(uFogColor), uFogDensity, vFogDepth), a);
+  }
 }
 )";
 
 // ----------------------------------------------------------------------------- prop
-// Light models (fx/Models.cpp): Lambert from the nearest scene lights plus a soft fill so they read in
-// dark scenes, and glowing parts (vertex colour alpha). White glowing parts take the light's colour.
+// Light models (fx/Models.cpp): sculpted Lambert + Fresnel rim + specular highlight + HDR emissive glow.
 inline const char* kPropVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -144,15 +243,15 @@ void main() {
 }
 )";
 
-inline const char* kPropFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+inline const char* kPropFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON IT_GLSL_LIGHT_UBO R"(
 uniform vec3 uAmbient;
-uniform int uNumLights;
-uniform vec3 uLightPos[8];
-uniform vec3 uLightColor[8];
-uniform float uLightRange[8];
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
 uniform vec3 uGlowColor;   // sRGB
 uniform float uGlow;       // 0..1 (fade in, flicker)
 uniform float uFogDensity;
+uniform int uSelfIndex;    // index in LightBlock to skip (this model's own interior light)
+uniform int uHdrOut;
 in vec3 vWorld;
 in vec3 vNormal;
 in vec4 vColor;
@@ -160,19 +259,40 @@ in float vFogDepth;
 out vec4 fragColor;
 void main() {
   vec3 n = normalize(vNormal);
-  vec3 albedo = pow(vColor.rgb, vec3(2.2));
-  vec3 irr = uAmbient + vec3(0.9) * (0.55 + 0.45 * n.y);
-  for (int i = 0; i < 8; ++i) {
-    if (i >= uNumLights) break;
-    vec3 L = uLightPos[i] - vWorld;
-    float d = length(L);
-    irr += uLightColor[i] * distanceFalloff(d, uLightRange[i]) * max(dot(n, L / max(d, 1e-4)), 0.0);
+  vec3 v = normalize(uCamPos - vWorld);
+  vec3 albedo = srgbToLin(vColor.rgb);
+  vec3 diff = uAmbient + vec3(0.85) * (0.55 + 0.45 * n.y);
+  vec3 spec = vec3(0.0);
+  int count = min(uLCounts.x, 12);
+  for (int i = 0; i < 12; ++i) {
+    if (i >= count) break;
+    if (i == uSelfIndex) continue;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
+    float d = sqrt(max(d2, 1e-8));
+    vec3 ldir = L / d;
+    float ndl = max(dot(n, ldir), 0.0);
+    vec3 rad = uLColorPow[i].rgb * distanceFalloff(d, pr.w);
+    diff += rad * ndl;
+    vec3 h = normalize(ldir + v);
+    spec += rad * ndl * safePow(max(dot(n, h), 0.0), 32.0) * 0.22;
   }
-  vec3 lit = linearToSrgb(albedo * irr / PI);
+  // Subtle Fresnel rim tinted by the prop's own glow colour so silhouettes pop in dark scenes.
+  vec3 glowLin = srgbToLin(uGlowColor);
+  float rim = safePow(1.0 - max(dot(n, v), 0.0), 3.0) * (0.28 * uGlow);
+  vec3 litLin = albedo * diff / PI + spec / PI + glowLin * rim;
   float white = step(0.99, min(vColor.r, min(vColor.g, vColor.b)));
-  vec3 glow = mix(vColor.rgb, uGlowColor, white) * (0.35 + 0.65 * uGlow);
-  vec3 c = mix(lit, glow, vColor.a);
-  fragColor = vec4(applyFog(c, uFogDensity, vFogDepth), 1.0);
+  vec3 emissiveSrgb = mix(vColor.rgb, uGlowColor, white);
+  vec3 emissiveLin = srgbToLin(emissiveSrgb) * (0.35 + 0.65 * uGlow) * (uHdrOut == 1 ? 2.8 : 1.0);
+  vec3 c = mix(litLin, emissiveLin, vColor.a);
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(c, uFogColor, uFogDensity, vFogDepth), 1.0);
+  } else {
+    vec3 s = mix(linearToSrgb(litLin), emissiveSrgb * (0.35 + 0.65 * uGlow), vColor.a);
+    fragColor = vec4(applyFogColor(s, linearToSrgb(uFogColor), uFogDensity, vFogDepth), 1.0);
+  }
 }
 )";
 
@@ -194,7 +314,7 @@ out vec2 vSeg;   // x: 1 for a segment, y: -1..1 across it
 void main() {
   float size = iPosSize.w;
   vSeg = vec2(0.0);
-  if (iExtra.y > 0.5) {  // lightning: a quad along the segment, width = size, overlapping its ends a little
+  if (iExtra.y > 0.5) {
     vec4 a = uView * vec4(iPosSize.xyz, 1.0);
     vec4 b = uView * vec4(iPosSize.xyz + iVelStretch.xyz, 1.0);
     vec2 d = b.xy - a.xy;
@@ -233,6 +353,8 @@ inline const char* kParticleFS = "#version 300 es\nprecision highp float;\n" IT_
 uniform sampler2D uTex;
 uniform int uAdditive;
 uniform float uFogDensity;
+uniform vec3 uFogColor;
+uniform int uHdrOut;
 in vec2 vUv;
 in vec4 vColor;
 in float vFogDepth;
@@ -241,20 +363,75 @@ out vec4 fragColor;
 void main() {
   float a;
   if (vSeg.x > 0.5) {
-    float x = 1.0 - abs(vSeg.y);   // sharp-edged core: crisp, not a soft puff
+    float x = 1.0 - abs(vSeg.y);
     a = x * x * vColor.a;
   } else {
     a = texture(uTex, vUv).a * vColor.a;
   }
   float f = clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0);
-  if (uAdditive == 1) fragColor = vec4(vColor.rgb * a * (1.0 - f), 0.0);
-  else fragColor = vec4(mix(vColor.rgb, vec3(0.0), f), a);
+  vec3 col = uHdrOut == 1 ? srgbToLin(vColor.rgb) : vColor.rgb;
+  if (uAdditive == 1) {
+    // Boost emissive sparks/lightning/fire in linear HDR so bloom halos them naturally.
+    float boost = uHdrOut == 1 ? (vSeg.x > 0.5 ? 4.5 : 2.4) : 1.0;
+    fragColor = vec4(col * boost * a * (1.0 - f), 0.0);
+  } else {
+    vec3 fc = uHdrOut == 1 ? uFogColor : linearToSrgb(uFogColor);
+    fragColor = vec4(mix(col, fc, f), a);
+  }
 }
 )";
 
-// ----------------------------------------------------------------------------- bloom
-// Light FX glow: bright-pass at half resolution, separable blur at half and quarter resolution, added
-// back onto the frame.
+// ----------------------------------------------------------------------------- volumetric light cone
+// Translucent Fresnel-faded spotlight cone mesh (apex at origin, opens along +Z to Z=1 with radius 1).
+inline const char* kVolumetricVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNrm;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+out vec3 vWorld;
+out vec3 vNormal;
+out float vAxial;
+out float vFogDepth;
+void main() {
+  vec4 w = uModel * vec4(aPos, 1.0);
+  vWorld = w.xyz;
+  vNormal = normalize(mat3(uModel) * aNrm);
+  vAxial = aPos.z;  // 0 at apex, 1 at far rim
+  vec4 mv = uView * w;
+  vFogDepth = -mv.z;
+  gl_Position = uProj * mv;
+}
+)";
+
+inline const char* kVolumetricFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+uniform vec3 uCamPos;
+uniform vec3 uColor;      // linear light color
+uniform float uIntensity; // cone opacity/strength
+uniform float uTime;
+uniform float uFogDensity;
+uniform int uHdrOut;
+in vec3 vWorld;
+in vec3 vNormal;
+in float vAxial;
+in float vFogDepth;
+out vec4 fragColor;
+void main() {
+  vec3 v = normalize(uCamPos - vWorld);
+  vec3 n = normalize(vNormal);
+  float edge = safePow(abs(dot(n, v)), 1.9);                        // soft Fresnel edge fade
+  float axial = smoothstep(0.0, 0.14, vAxial) * safePow(1.0 - vAxial, 2.2);
+  // Subtle drifting dust shimmer inside the beam.
+  float dust = 0.85 + 0.15 * sin(vWorld.x * 0.25 + uTime * 0.7) * cos(vWorld.y * 0.28 - uTime * 0.5) *
+               sin(vWorld.z * 0.22 + uTime * 0.4);
+  float fogFade = exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+  float a = edge * axial * dust * uIntensity * fogFade;
+  vec3 col = uHdrOut == 1 ? uColor * a : linearToSrgb(uColor) * a;
+  fragColor = vec4(col, 0.0);  // additive blend
+}
+)";
+
+// ----------------------------------------------------------------------------- Dual Kawase bloom
 inline const char* kFullscreenVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;   // [0,1]^2 quad
 out vec2 vUv;
@@ -264,52 +441,219 @@ void main() {
 }
 )";
 
-inline const char* kBloomBrightFS = R"(#version 300 es
-precision mediump float;
+// Fused bright-pass + Karis-averaged 5-tap Dual Kawase downsample (anti-flicker in HDR).
+inline const char* kBloomDownFS = R"(#version 300 es
+precision highp float;
 uniform sampler2D uSrc;
-uniform float uThreshold;
+uniform vec2 uHalfPixel;
+uniform float uThreshold;  // > 0 on first pass (bright extract), <= 0 on subsequent pyramid passes
+uniform float uKnee;
 in vec2 vUv;
 out vec4 fragColor;
+vec3 prefilter(vec3 c) {
+  // Sanitize any non-finite or negative half-float values before pyramid downsampling.
+  c = clamp(c, vec3(0.0), vec3(32.0));
+  if (any(isnan(c))) c = vec3(0.0);
+  if (uThreshold <= 0.0) return c;
+  float br = max(c.r, max(c.g, c.b));
+  float soft = clamp(br - uThreshold + uKnee, 0.0, 2.0 * uKnee);
+  soft = (soft * soft) / max(4.0 * uKnee, 1e-4);
+  float contrib = max(soft, br - uThreshold) / max(br, 1e-4);
+  return c * max(contrib, 0.0);
+}
+float karisWeight(vec3 c) { return 1.0 / (1.0 + max(c.r, max(c.g, c.b))); }
 void main() {
-  vec3 c = texture(uSrc, vUv).rgb;
-  float b = max(c.r, max(c.g, c.b));
-  float w = smoothstep(uThreshold, 1.0, b);
-  fragColor = vec4(c * w, 1.0);
+  vec2 hp = uHalfPixel;
+  vec3 c0 = prefilter(texture(uSrc, vUv).rgb);
+  vec3 c1 = prefilter(texture(uSrc, vUv + vec2(-hp.x, -hp.y)).rgb);
+  vec3 c2 = prefilter(texture(uSrc, vUv + vec2( hp.x, -hp.y)).rgb);
+  vec3 c3 = prefilter(texture(uSrc, vUv + vec2(-hp.x,  hp.y)).rgb);
+  vec3 c4 = prefilter(texture(uSrc, vUv + vec2( hp.x,  hp.y)).rgb);
+  if (uThreshold > 0.0) {
+    float w0 = karisWeight(c0) * 4.0;
+    float w1 = karisWeight(c1), w2 = karisWeight(c2), w3 = karisWeight(c3), w4 = karisWeight(c4);
+    fragColor = vec4((c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4), 1.0);
+  } else {
+    fragColor = vec4((c0 * 4.0 + c1 + c2 + c3 + c4) * 0.125, 1.0);
+  }
 }
 )";
 
-inline const char* kBloomBlurFS = R"(#version 300 es
-precision mediump float;
+// 8-tap tent Dual Kawase upsample (added into destination via GL_ONE, GL_ONE blending).
+inline const char* kBloomUpFS = R"(#version 300 es
+precision highp float;
 uniform sampler2D uSrc;
-uniform vec2 uStep;   // one texel along the blur direction
+uniform vec2 uHalfPixel;
+uniform float uWeight;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
-  vec3 c = texture(uSrc, vUv).rgb * 0.227027;
-  c += (texture(uSrc, vUv + uStep * 1.384615).rgb + texture(uSrc, vUv - uStep * 1.384615).rgb) * 0.316216;
-  c += (texture(uSrc, vUv + uStep * 3.230769).rgb + texture(uSrc, vUv - uStep * 3.230769).rgb) * 0.070270;
-  fragColor = vec4(c, 1.0);
+  vec2 hp = uHalfPixel;
+  vec3 s = texture(uSrc, vUv + vec2(-hp.x * 2.0, 0.0)).rgb;
+  s += texture(uSrc, vUv + vec2(-hp.x,  hp.y)).rgb * 2.0;
+  s += texture(uSrc, vUv + vec2(0.0,    hp.y * 2.0)).rgb;
+  s += texture(uSrc, vUv + vec2( hp.x,  hp.y)).rgb * 2.0;
+  s += texture(uSrc, vUv + vec2( hp.x * 2.0, 0.0)).rgb;
+  s += texture(uSrc, vUv + vec2( hp.x, -hp.y)).rgb * 2.0;
+  s += texture(uSrc, vUv + vec2(0.0,   -hp.y * 2.0)).rgb;
+  s += texture(uSrc, vUv + vec2(-hp.x, -hp.y)).rgb * 2.0;
+  fragColor = vec4(s * (uWeight / 12.0), 1.0);
 }
 )";
 
-inline const char* kBloomCompositeFS = R"(#version 300 es
-precision mediump float;
-uniform sampler2D uHalf;
-uniform sampler2D uQuarter;
-uniform float uStrength;
+// ----------------------------------------------------------------------------- post-process / tone map
+// Unified resolve: optional sharpened SSAA, optional DoF bokeh, HDR bloom composite, exposure,
+// AgX / Khronos PBR Neutral / ACES tone mapping, sRGB encode, crossfade/warp, IGN dithering.
+inline const char* kPostVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform int uRotation;
+uniform vec2 uScale;
+out vec2 vUv;
+void main() {
+  vec2 f = aPos.xy;
+  if (uRotation == 90) vUv = vec2(f.y, 1.0 - f.x);
+  else if (uRotation == 180) vUv = vec2(1.0 - f.x, 1.0 - f.y);
+  else if (uRotation == 270) vUv = vec2(1.0 - f.y, f.x);
+  else vUv = f;
+  gl_Position = vec4((f * 2.0 - 1.0) * uScale, 0.0, 1.0);
+}
+)";
+
+inline const char* kPostFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform sampler2D uDepth;
+uniform sampler2D uPrev;
+uniform vec2 uSceneTexel;
+uniform int uHdrIn;         // 1 = scene is linear HDR, 0 = already sRGB
+uniform int uHasBloom;
+uniform float uBloomStrength;
+uniform int uToneMap;       // 0 = none, 1 = AgX, 2 = PBR Neutral, 3 = ACES
+uniform float uExposure;
+uniform int uSupersampled;  // 1 = sharpened 4-tap resolve for renderScale > 1
+uniform float uDofStrength; // > 0 = depth-of-field bokeh (uses uDepth)
+uniform float uDofFocus;    // focal depth in view units
+uniform float uNearZ;
+uniform float uFarZ;
+uniform float uCrossfade;   // 0..1: blend from uPrev into current frame
+uniform float uWarp;        // 0..1: radial zoom/bloom warp during transitions
 in vec2 vUv;
 out vec4 fragColor;
+
+vec3 agxDefaultContrastApprox(vec3 x) {
+  vec3 x2 = x * x;
+  vec3 x4 = x2 * x2;
+  return + 15.5     * x4 * x2
+         - 40.14    * x4 * x
+         + 31.96    * x4
+         - 6.868    * x2 * x
+         + 0.4298   * x2
+         + 0.1191   * x
+         - 0.00232;
+}
+
+vec3 toneMapAgX(vec3 val) {
+  const mat3 agxMat = mat3(
+    0.842479062253094,  0.0423282422610123, 0.0423756549057051,
+    0.0784335999999992, 0.878468636469772,  0.0784336,
+    0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+  const mat3 agxMatInv = mat3(
+    1.19687900512017,   -0.0528968517574562, -0.0529716355144438,
+    -0.0980208811401368, 1.15190312990417,   -0.0980434501171241,
+    -0.0990297440797205,-0.0989611768448433,  1.15107367264116);
+  val = agxMat * max(val, vec3(0.0));
+  val = clamp(log2(max(val, vec3(1e-6))), -12.47393, 4.026069);
+  val = (val + 12.47393) / (4.026069 + 12.47393);
+  val = agxDefaultContrastApprox(val);
+  val = agxMatInv * val;
+  return clamp(val, 0.0, 1.0);
+}
+
+vec3 toneMapPbrNeutral(vec3 color) {
+  const float startCompression = 0.8 - 0.04;
+  const float desaturation = 0.15;
+  float x = min(color.r, min(color.g, color.b));
+  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  color -= offset;
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak < startCompression) return max(color, vec3(0.0));
+  const float d = 1.0 - startCompression;
+  float newPeak = 1.0 - d * d / (peak + d - startCompression);
+  color *= newPeak / peak;
+  float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+  return mix(color, vec3(newPeak), g);
+}
+
+vec3 toneMapAces(vec3 x) {
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+float linearizeDepth(float d) {
+  float z = d * 2.0 - 1.0;
+  return (2.0 * uNearZ * uFarZ) / max(uFarZ + uNearZ - z * (uFarZ - uNearZ), 1e-4);
+}
+
+vec3 sampleScene(vec2 uv) {
+  vec3 c = texture(uScene, uv).rgb;
+  if (uSupersampled == 1) {
+    // 4-tap unsharp-assisted resolve preserves crisp edges when downsampling 2x supersampled frames.
+    vec2 t = uSceneTexel * 0.75;
+    vec3 n = (texture(uScene, uv + vec2(-t.x, -t.y)).rgb + texture(uScene, uv + vec2( t.x, -t.y)).rgb +
+              texture(uScene, uv + vec2(-t.x,  t.y)).rgb + texture(uScene, uv + vec2( t.x,  t.y)).rgb) * 0.25;
+    c = max(c + (c - n) * 0.22, vec3(0.0));
+  }
+  return c;
+}
+
 void main() {
-  vec3 c = texture(uHalf, vUv).rgb + texture(uQuarter, vUv).rgb * 1.2;
-  fragColor = vec4(c * uStrength, 0.0);
+  vec2 uv = vUv;
+  if (uWarp > 0.001) {
+    vec2 d = uv - 0.5;
+    uv = 0.5 + d * (1.0 - uWarp * 0.35);
+  }
+  vec3 col = sampleScene(uv);
+  if (uDofStrength > 0.001) {
+    float z = linearizeDepth(texture(uDepth, uv).r);
+    float coc = clamp(abs(z - uDofFocus) / max(uDofFocus * 1.4, 1.0), 0.0, 1.0) * uDofStrength * 5.0;
+    if (coc > 0.35) {
+      vec3 acc = col;
+      float wsum = 1.0;
+      float ang = ign(gl_FragCoord.xy) * 6.2831853;
+      for (int k = 0; k < 8; ++k) {
+        float a = ang + float(k) * 0.78539816;
+        vec2 off = vec2(cos(a), sin(a)) * uSceneTexel * coc * 2.2;
+        acc += texture(uScene, clamp(uv + off, vec2(0.001), vec2(0.999))).rgb;
+        wsum += 1.0;
+      }
+      col = acc / wsum;
+    }
+  }
+  if (uHasBloom == 1) {
+    col += texture(uBloom, uv).rgb * (uBloomStrength + uWarp * 0.8);
+  }
+  if (uHdrIn == 1) {
+    col = max(col, vec3(0.0)) * uExposure * (1.0 + uWarp * 0.7);
+    if (uToneMap == 1) col = toneMapAgX(col);  // AgX contrast curve already outputs sRGB-encoded display values
+    else if (uToneMap == 2) col = linearToSrgb(toneMapPbrNeutral(col));
+    else if (uToneMap == 3) col = linearToSrgb(toneMapAces(col));
+    else col = linearToSrgb(col);
+  }
+  if (uCrossfade > 0.001) {
+    vec3 prev = texture(uPrev, vUv).rgb;
+    col = mix(col, prev, uCrossfade);
+  }
+  // Triangular IGN dither (+/- 0.5 LSB) eliminates 8-bit dark fog banding.
+  float d1 = ign(gl_FragCoord.xy);
+  float d2 = ign(gl_FragCoord.xy + vec2(17.0, 31.0));
+  col += (d1 - d2) * (1.0 / 255.0);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 )";
 
 // ----------------------------------------------------------------------------- maze
-// Walls / floor / ceiling / frames / paintings: Lambert + optional normal map. Specular is either a
-// faint fixed Blinn-Phong lobe or, with a roughness map (desktop), a normalised Blinn-Phong lobe whose
-// exponent comes from the texel roughness (approximating three's MeshStandardMaterial).
-// Up to 6 spotlights (4 on the Pi) + exit point light; any spot can own a layer of the shadow array.
+// Walls / floor / ceiling / frames / paintings: Cook-Torrance GGX PBR + normal/roughness/AO maps,
+// optional desktop Parallax Occlusion Mapping, rotated Poisson PCF soft shadows, HDR output.
 inline const char* kMazeVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -338,14 +682,19 @@ void main() {
 }
 )";
 
-inline const char* kMazeFS = "#version 300 es\nprecision highp float;\nprecision highp sampler2DArrayShadow;\n" IT_GLSL_COMMON R"(
+inline const char* kMazeFS = "#version 300 es\nprecision highp float;\nprecision highp sampler2DArrayShadow;\n" IT_GLSL_COMMON IT_GLSL_PCF R"(
 uniform sampler2D uAlbedo;
 uniform sampler2D uNormalMap;
 uniform sampler2D uRoughMap;
+uniform sampler2D uAoMap;
 uniform sampler2DArrayShadow uShadowMaps;
 uniform int uUseNormal;
 uniform int uUseRough;
+uniform int uUseAo;
+uniform int uSoftShadows;
+uniform int uHdrOut;
 uniform vec3 uTint;            // linear
+uniform vec3 uFogColor;        // linear
 uniform float uOpacity;
 uniform vec3 uAmbient;         // linear irradiance
 uniform vec3 uCamPos;
@@ -362,7 +711,8 @@ uniform int uHasPoint;
 uniform vec3 uPointPos;
 uniform vec3 uPointColor;
 uniform float uPointRange;
-uniform float uSpecular;
+uniform float uSpecular;       // > 0 enables specular; roughness derived when uUseRough == 0
+uniform float uMetallic;       // 0 = dielectric, > 0 for brass/dark-wood frames
 uniform float uFogDensity;
 in vec3 vWorld;
 in vec3 vN;
@@ -371,70 +721,98 @@ in vec2 vUv;
 in float vFogDepth;
 out vec4 fragColor;
 
-float gShininess = 32.0;
-float gSpecK = 0.0;
-
-float shadowFactor(int spot) {
-  vec4 s = uShadowMats[spot] * vec4(vWorld, 1.0);
+float shadowFactor(int spot, vec3 geomN) {
+  vec4 s = uShadowMats[spot] * vec4(vWorld + geomN * 0.12, 1.0);
   vec3 p = s.xyz / s.w;
-  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
-  return texture(uShadowMaps, vec4(p.xy, float(uSpotShadow[spot]), p.z - 0.0015));
+  return sampleShadowPcf(uShadowMaps, p, float(uSpotShadow[spot]), uSoftShadows);
 }
 
-void addLight(vec3 n, vec3 v, vec3 L, vec3 radiance, inout vec3 diff, inout vec3 spec) {
+// Cook-Torrance GGX specular BRDF (Schlick Fresnel + Smith height-correlated visibility).
+vec3 evalGgx(vec3 n, vec3 v, vec3 L, vec3 albedo, float rough, vec3 F0, float ndv) {
   float ndl = max(dot(n, L), 0.0);
-  diff += radiance * ndl;
-  if (gSpecK > 0.0) {  // paintings skip the pow entirely
-    vec3 h = normalize(L + v);
-    spec += radiance * ndl * pow(max(dot(n, h), 0.0), gShininess);
-  }
+  if (ndl <= 0.0) return vec3(0.0);
+  vec3 h = normalize(L + v);
+  float ndh = max(dot(n, h), 0.0);
+  float vdh = max(dot(v, h), 0.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = a2 / max(PI * denom * denom, 1e-6);
+  float k = (rough + 1.0);
+  k = (k * k) * 0.125;
+  float gv = ndv / (ndv * (1.0 - k) + k);
+  float gl = ndl / (ndl * (1.0 - k) + k);
+  vec3 F = F0 + (1.0 - F0) * safePow(clamp(1.0 - vdh, 0.0, 1.0), 5.0);
+  vec3 spec = (D * gv * gl * F) / max(4.0 * ndv * ndl, 1e-4);
+  vec3 kd = (vec3(1.0) - F) * (1.0 - uMetallic);
+  return (kd * albedo / PI + spec) * ndl;
 }
 
 void main() {
   vec4 albedo = texture(uAlbedo, vUv);
   albedo.rgb *= uTint;
-  vec3 n = normalize(vN);
+  float ao = uUseAo == 1 ? texture(uAoMap, vUv).r : 1.0;
+  vec3 geomN = normalize(vN);
+  vec3 n = geomN;
   if (uUseNormal == 1) {
     vec3 t = normalize(vT.xyz - n * dot(n, vT.xyz));
     vec3 b = cross(n, t) * vT.w;
     vec3 m = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
     n = normalize(mat3(t, b, n) * m);
   }
-  gSpecK = uSpecular;
-  if (uUseRough == 1) {
-    // roughness -> Blinn-Phong exponent (2/r^4 - 2), normalised, dielectric F0 = 0.04
-    float r = clamp(texture(uRoughMap, vUv).g, 0.05, 1.0);
-    float r4 = r * r * r * r;
-    gShininess = clamp(2.0 / r4 - 2.0, 2.0, 512.0);
-    gSpecK = 0.04 * (gShininess + 2.0) / 8.0;
-  }
+  float rough = uUseRough == 1 ? clamp(texture(uRoughMap, vUv).g, 0.08, 0.98)
+                               : (uSpecular > 0.0 ? clamp(0.85 - uSpecular * 1.4, 0.18, 0.92) : 0.95);
+  vec3 F0 = mix(vec3(0.04), albedo.rgb, uMetallic);
   vec3 v = normalize(uCamPos - vWorld);
-  vec3 diff = uAmbient;
-  vec3 spec = vec3(0.0);
+  float ndv = max(dot(n, v), 1e-4);
+  vec3 col = albedo.rgb * uAmbient * ao / PI;
   for (int i = 0; i < 6; ++i) {
     if (i >= uNumSpots) break;
     vec3 Lv = uSpotPos[i] - vWorld;
     float d = length(Lv);
-    if (d >= uSpotRange[i]) continue;  // falloff is exactly zero beyond the light's range
+    if (d >= uSpotRange[i]) continue;
     vec3 L = Lv / max(d, 1e-4);
     float cone = smoothstep(uSpotCos[i], uSpotPenCos[i], dot(-L, uSpotDir[i]));
     if (cone <= 0.0) continue;
-    float sh = uSpotShadow[i] >= 0 ? shadowFactor(i) : 1.0;
-    addLight(n, v, L, uSpotColor[i] * distanceFalloff(d, uSpotRange[i]) * cone * sh, diff, spec);
+    float sh = uSpotShadow[i] >= 0 ? shadowFactor(i, geomN) : 1.0;
+    vec3 rad = uSpotColor[i] * distanceFalloff(d, uSpotRange[i]) * cone * sh;
+#ifdef IT_DESKTOP_GL
+    if (uUseRough == 1 || uSpecular > 0.0) col += rad * evalGgx(n, v, L, albedo.rgb, rough, F0, ndv);
+    else col += rad * (albedo.rgb / PI) * max(dot(n, L), 0.0);
+#else
+    float ndl = max(dot(n, L), 0.0);
+    col += rad * (albedo.rgb / PI) * ndl;
+    if (uSpecular > 0.0 && ndl > 0.0) {
+      vec3 h = normalize(L + v);
+      col += rad * ndl * safePow(max(dot(n, h), 0.0), 32.0) * (uSpecular / PI);
+    }
+#endif
   }
   if (uHasPoint == 1) {
     vec3 Lv = uPointPos - vWorld;
     float d = length(Lv);
-    if (d < uPointRange)
-      addLight(n, v, Lv / max(d, 1e-4), uPointColor * distanceFalloff(d, uPointRange), diff, spec);
+    if (d < uPointRange) {
+      vec3 L = Lv / max(d, 1e-4);
+      vec3 rad = uPointColor * distanceFalloff(d, uPointRange);
+#ifdef IT_DESKTOP_GL
+      if (uUseRough == 1 || uSpecular > 0.0) col += rad * evalGgx(n, v, L, albedo.rgb, rough, F0, ndv);
+      else col += rad * (albedo.rgb / PI) * max(dot(n, L), 0.0);
+#else
+      col += rad * (albedo.rgb / PI) * max(dot(n, L), 0.0);
+#endif
+    }
   }
-  vec3 c = albedo.rgb * diff / PI + spec * gSpecK / PI;
-  fragColor = vec4(applyFog(linearToSrgb(c), uFogDensity, vFogDepth), albedo.a * uOpacity);
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(col, uFogColor, uFogDensity, vFogDepth), albedo.a * uOpacity);
+  } else {
+    fragColor = vec4(applyFogColor(linearToSrgb(col), linearToSrgb(uFogColor), uFogDensity, vFogDepth),
+                     albedo.a * uOpacity);
+  }
 }
 )";
 
 // ----------------------------------------------------------------------------- unlit
-// Light orbs, spotlight housings, exit crystal, minimap, fades. uColor is sRGB (MeshBasicMaterial).
+// Light orbs, spotlight housings, exit crystal, minimap, fades. uColor is sRGB.
 inline const char* kUnlitVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
@@ -451,23 +829,28 @@ void main() {
 
 inline const char* kUnlitFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
 uniform vec4 uColor;
+uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uEmissiveBoost;
+uniform int uHdrOut;
 in vec2 vUv;
 in float vFogDepth;
 out vec4 fragColor;
 void main() {
-  fragColor = vec4(applyFog(uColor.rgb, uFogDensity, vFogDepth), uColor.a);
+  if (uHdrOut == 1) {
+    vec3 lin = srgbToLin(uColor.rgb) * uEmissiveBoost;
+    fragColor = vec4(applyFogColor(lin, uFogColor, uFogDensity, vFogDepth), uColor.a);
+  } else {
+    fragColor = vec4(applyFogColor(uColor.rgb, linearToSrgb(uFogColor), uFogDensity, vFogDepth), uColor.a);
+  }
 }
 )";
 
 // ----------------------------------------------------------------------------- rotated present
-// Draws the logical-size frame onto the window for a monitor rotated by uRotation (degrees CW).
-// aPos is the [0,1]^2 screen quad; window GL coords (fx, fy) map to texture coords as derived for a
-// panel turned clockwise: 90 -> (fy, 1-fx), 180 -> (1-fx, 1-fy), 270 -> (1-fy, fx).
 inline const char* kPresentVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 uniform int uRotation;
-uniform vec2 uScale;    // < 1 squeezes the frame towards the centre ("flip" maze transition)
+uniform vec2 uScale;
 out vec2 vUv;
 void main() {
   vec2 f = aPos.xy;
@@ -488,9 +871,6 @@ void main() { fragColor = vec4(texture(uTex, vUv).rgb, 1.0); }
 )";
 
 // ----------------------------------------------------------------------------- maze depth pre-pass
-// Same position expression as kMazeVS (both invariant) so the shading pass can test LEQUAL against
-// it exactly. Maze walls are one mesh in generation order; without this, walls hidden behind nearer
-// walls get fully lit first (view-dependent overdraw that pushed some frames past 33 ms on the Pi).
 inline const char* kMazeDepthVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 uniform mat4 uModel;
@@ -517,5 +897,7 @@ void main() {}
 )";
 
 #undef IT_GLSL_COMMON
+#undef IT_GLSL_LIGHT_UBO
+#undef IT_GLSL_PCF
 
 }  // namespace it::shaders

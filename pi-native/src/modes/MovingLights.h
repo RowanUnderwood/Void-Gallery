@@ -37,8 +37,12 @@ public:
         effects_.clear();
         pending_ = 0;
     }
-    void update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene);
-    // Draws the orbs and light models.
+    void update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene,
+                const glm::vec3& accentLinear = glm::vec3(0.6f, 0.7f, 0.9f), bool dustMotes = false,
+                float audioBeat = 0.0f);
+    // Uploads active lights (with intensity) into the shared LightBlock UBO once per frame.
+    void uploadUbo(float intensity, uint64_t frameIndex, int maxEval = 0) const;
+    // Draws the orbs, light models, volumetric cones, and particles.
     void draw(ModeContext& ctx) const;
 
     // What lights the scene: every moving light, then the active flashes. `color` is linear and
@@ -95,7 +99,13 @@ private:
     mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
     int pending_ = 0;
     float impactTokens_ = 0.0f;  // lights still to spawn (setup() before the scene exists)
-    bool randomColor_ = false;
+    std::string colorMode_ = "white";
+    glm::vec3 accentSrgb_{0.8f, 0.85f, 1.0f};
+    float dustAcc_ = 0.0f;
+    float beatCooldown_ = 0.0f;
+    mutable gl::LightUbo ubo_;
+    mutable uint64_t uboFrame_ = UINT64_MAX;
+    mutable float uboIntensity_ = -1.0f;
 };
 
 }  // namespace it

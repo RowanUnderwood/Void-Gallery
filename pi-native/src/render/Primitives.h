@@ -19,6 +19,12 @@ struct Geometry {
 // Unit plane in XY centred at origin, normal +Z, uv (0,0) bottom-left (PlaneGeometry(1,1)).
 Geometry plane(float w = 1.0f, float h = 1.0f);
 
+// Thin 3D slab in XY (unit width/height, slight Z thickness) for tumbling floating cards.
+Geometry cardSlab(float thickness = 0.025f);
+
+// Open cone with apex at origin opening along +Z to Z=1 with radius 1 (for volumetric spotlights).
+Geometry volumetricCone(int segments = 24);
+
 // Axis-aligned quad from 4 corners (counter-clockwise when viewed from the front).
 void appendQuad(Geometry& g, const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
                 const glm::vec3& n, const glm::vec4& tan, const glm::vec2& uvScale = {1, 1});

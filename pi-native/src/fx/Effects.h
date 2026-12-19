@@ -46,8 +46,9 @@ public:
     // Picks an emitter for a (re)spawned light.
     void assign(LightActor& l, const FxSettings& fx) const;
     void update(float dt, std::vector<LightActor>& lights, const Scene& sc, const FxSettings& fx);
-    void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity) {
-        particles_.draw(sh, view, proj, fogDensity);
+    void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
+              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false) {
+        particles_.draw(sh, view, proj, fogDensity, fogColor, hdrOut);
     }
     void clear();
 

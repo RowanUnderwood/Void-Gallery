@@ -1,48 +1,82 @@
 #pragma once
-// Shared GPU resources: the four shader programs and the meshes every mode reuses.
+// Shared GPU resources: shader programs, shared meshes, and post-process / overlay helpers.
 
 #include "render/Gl.h"
 #include "render/MathUtil.h"
 
 namespace it {
 
+struct PostParams {
+    GLuint sceneTex = 0;
+    GLuint bloomTex = 0;
+    GLuint depthTex = 0;
+    GLuint prevTex = 0;
+    int sceneW = 1, sceneH = 1;
+    bool hdrIn = false;
+    bool supersampled = false;
+    float bloomStrength = 0.55f;
+    int toneMap = 1;       // 0 none, 1 AgX, 2 PBR Neutral, 3 ACES
+    float exposure = 1.0f;
+    float dofStrength = 0.0f;
+    float dofFocus = 240.0f;
+    float nearZ = 0.1f;
+    float farZ = 2000.0f;
+    float crossfade = 0.0f;
+    float warp = 0.0f;
+    int rotation = 0;
+    glm::vec2 scale{1.0f};
+};
+
 struct Renderer {
     gl::Shader card;
-    gl::Shader cardFx;    // card + Light FX spotlights / shadows (FX_SPOTS)
+    gl::Shader cardFx;     // card + Light FX spotlights / shadows (FX_SPOTS)
     gl::Shader maze;
     gl::Shader unlit;
-    gl::Shader prop;      // light models (fx)
-    gl::Shader particle;  // fx particles
+    gl::Shader prop;       // light models (fx)
+    gl::Shader particle;   // fx particles
+    gl::Shader volumetric; // Fresnel-faded spotlight cones
+    gl::Shader post;       // HDR resolve + bloom + DoF + tone map + dither + crossfade/warp
     gl::Shader depth;
     gl::Shader mazeDepth;
     gl::Shader present;
 
-    gl::Mesh quad;        // unit plane, normal +Z
-    gl::Mesh sphere;      // light orbs: SphereGeometry(1, 8, 8)
-    gl::Mesh housing;     // spotlight housing: CylinderGeometry(0.8, 0.8, 2, 16)
-    gl::Mesh lens;        // spotlight lens: CylinderGeometry(0.7, 0.7, 0.2, 16)
-    gl::Mesh octa;        // exit crystal inner: OctahedronGeometry(1.5)
-    gl::Mesh octaWire;    // exit crystal outer: OctahedronGeometry(3), wireframe
-    gl::Mesh screenQuad;  // [0,1]^2 quad for 2D overlays
+    gl::Mesh quad;         // unit plane, normal +Z
+    gl::Mesh cardSlab;     // thin 3D beveled card slab (floating mode)
+    gl::Mesh cone;         // volumetric spotlight cone along +Z
+    gl::Mesh sphere;       // light orbs
+    gl::Mesh housing;      // spotlight housing
+    gl::Mesh lens;         // spotlight lens
+    gl::Mesh octa;         // exit crystal inner
+    gl::Mesh octaWire;     // exit crystal outer wireframe
+    gl::Mesh screenQuad;   // [0,1]^2 quad for 2D overlays & post-processing
 
     GLuint white = 0;        // 1x1 white texture
     GLuint flatNormal = 0;   // 1x1 (0.5, 0.5, 1) normal
     GLuint dummyShadow = 0;  // 1x1x1 depth array so the shadow sampler is always complete
 
     int drawCalls = 0;
-    glm::mat4 overlayRotation{1.0f};  // applied to 2D overlays when the scene is rotated in clip space
+    bool hdrOut = false;            // true while rendering into a linear HDR target
+    glm::vec3 fogColor{0.0f};       // linear fog colour (adaptive palette subtly tints this)
+    glm::vec2 tunnelBend{0.0f};     // procedural wormhole curvature for TunnelMode
+    glm::mat4 overlayRotation{1.0f};
 
     bool init();
     void shutdown();
 
-    // Draws `mesh` unlit with an sRGB colour (+fog).
+    // Draws `mesh` unlit with an sRGB colour (+fog). `emissiveBoost` amplifies HDR glow.
     void drawUnlit(const gl::Mesh& mesh, const glm::mat4& model, const Camera& cam, const glm::vec4& srgba,
-                   float fogDensity);
+                   float fogDensity, float emissiveBoost = 1.0f);
+    // Draws a translucent volumetric spotlight cone (apex at `origin`, pointing along `dir`).
+    void drawVolumetricCone(const glm::vec3& origin, const glm::vec3& dir, float halfAngle, float length,
+                            const glm::vec3& linearColor, float intensity, float time, const Camera& cam,
+                            float fogDensity);
     // 2D overlay in pixels (origin top-left).
     void drawRect2D(float x, float y, float w, float h, const glm::vec4& srgba, int screenW, int screenH);
     void drawMesh2D(const gl::Mesh& mesh, const glm::mat4& model, const glm::vec4& srgba, int screenW, int screenH);
     // Copies the composed logical frame onto the (bound) window framebuffer, rotated.
     void drawRotated(GLuint texture, int rotation, const glm::vec2& scale = glm::vec2(1.0f));
+    // Runs the unified HDR/tone-map/bloom/DoF/dither/crossfade composite pass.
+    void drawPost(const PostParams& p);
 };
 
 }  // namespace it

@@ -10,6 +10,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
+#include <libavutil/hwcontext.h>
 #include <libswscale/swscale.h>
 }
 
@@ -18,8 +19,8 @@ namespace it {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr auto kTimeout = std::chrono::seconds(15);  // a stalled network read gives up after this
-constexpr int kMaxPackets = 3000;                    // per decoded frame (long GOPs, interleaved audio)
+constexpr auto kTimeout = std::chrono::seconds(15);
+constexpr int kMaxPackets = 3000;
 
 struct Deadline {
     Clock::time_point until;
@@ -35,25 +36,73 @@ std::string avErr(int e) {
 struct Ctx {
     AVFormatContext* fmt = nullptr;
     AVCodecContext* dec = nullptr;
+    AVBufferRef* hwDev = nullptr;
     AVPacket* pkt = nullptr;
     AVFrame* frame = nullptr;
+    AVFrame* swFrame = nullptr;
     SwsContext* sws = nullptr;
     Deadline deadline;
     ~Ctx() {
         sws_freeContext(sws);
+        av_frame_free(&swFrame);
         av_frame_free(&frame);
         av_packet_free(&pkt);
         avcodec_free_context(&dec);
+        av_buffer_unref(&hwDev);
         avformat_close_input(&fmt);
     }
 };
 
-// Decodes the next displayable frame of stream `si` into c.frame.
+// Probes an available hardware decoder device (NVDEC / D3D11VA / VA-API) if compiled into FFmpeg.
+void tryAttachHwAccel(Ctx& c, const AVCodec* codec) {
+    static const AVHWDeviceType kTypes[] = {
+#if defined(_WIN32)
+        AV_HWDEVICE_TYPE_D3D11VA,
+        AV_HWDEVICE_TYPE_CUDA,
+#else
+        AV_HWDEVICE_TYPE_CUDA,
+        AV_HWDEVICE_TYPE_VAAPI,
+#endif
+    };
+    for (AVHWDeviceType t : kTypes) {
+        bool supported = false;
+        for (int i = 0;; ++i) {
+            const AVCodecHWConfig* cfg = avcodec_get_hw_config(codec, i);
+            if (!cfg) break;
+            if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) && cfg->device_type == t) {
+                supported = true;
+                break;
+            }
+        }
+        if (!supported) continue;
+        if (av_hwdevice_ctx_create(&c.hwDev, t, nullptr, nullptr, 0) == 0) {
+            c.dec->hw_device_ctx = av_buffer_ref(c.hwDev);
+            return;
+        }
+    }
+}
+
+const AVFrame* ensureCpuFrame(Ctx& c, std::string& err) {
+    if (!c.hwDev || !c.frame->hw_frames_ctx) return c.frame;
+    if (!c.swFrame) c.swFrame = av_frame_alloc();
+    if (!c.swFrame) {
+        err = "out of memory";
+        return nullptr;
+    }
+    av_frame_unref(c.swFrame);
+    if (av_hwframe_transfer_data(c.swFrame, c.frame, 0) < 0) {
+        err = "hwframe transfer failed";
+        return nullptr;
+    }
+    av_frame_copy_props(c.swFrame, c.frame);
+    return c.swFrame;
+}
+
 bool decodeOne(Ctx& c, int si, std::string& err) {
     av_frame_unref(c.frame);
     for (int n = 0; n < kMaxPackets; ++n) {
         int r = av_read_frame(c.fmt, c.pkt);
-        if (r < 0) {  // end of file (or read error): drain what the decoder still holds
+        if (r < 0) {
             avcodec_send_packet(c.dec, nullptr);
             r = avcodec_receive_frame(c.dec, c.frame);
             if (r >= 0) return true;
@@ -67,13 +116,13 @@ bool decodeOne(Ctx& c, int si, std::string& err) {
         r = avcodec_send_packet(c.dec, c.pkt);
         av_packet_unref(c.pkt);
         if (r < 0 && r != AVERROR(EAGAIN)) {
-            if (r == AVERROR_INVALIDDATA) continue;  // damaged packet: try the next one
+            if (r == AVERROR_INVALIDDATA) continue;
             err = "decode error (" + avErr(r) + ")";
             return false;
         }
         r = avcodec_receive_frame(c.dec, c.frame);
         if (r == 0) {
-            if (c.frame->flags & AV_FRAME_FLAG_CORRUPT) {  // e.g. references missing after the seek
+            if (c.frame->flags & AV_FRAME_FLAG_CORRUPT) {
                 av_frame_unref(c.frame);
                 continue;
             }
@@ -97,7 +146,7 @@ void seekTo(Ctx& c, int si, double t, double duration, std::mt19937& rng) {
         r = av_seek_frame(c.fmt, si, ts, AVSEEK_FLAG_BACKWARD);
         if (r < 0) r = avformat_seek_file(c.fmt, si, INT64_MIN, ts, ts, 0);
     }
-    if (r < 0 && c.fmt->pb) {  // unknown length or no index: jump to a byte position instead
+    if (r < 0 && c.fmt->pb) {
         const int64_t size = avio_size(c.fmt->pb);
         if (size > 0) {
             const double f =
@@ -117,11 +166,25 @@ int swsColorspace(const AVFrame* f) {
         case AVCOL_SPC_FCC: return SWS_CS_FCC;
         case AVCOL_SPC_BT2020_NCL:
         case AVCOL_SPC_BT2020_CL: return SWS_CS_BT2020;
-        default: return f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601;  // untagged: guess by size
+        default: return f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601;
     }
 }
 
-// Rotates a top-row-first RGBA image clockwise by 90, 180 or 270 degrees.
+HdrTransfer detectHdrTransfer(const AVFrame* f, const AVStream* st) {
+    const AVColorTransferCharacteristic trc =
+        f->color_trc != AVCOL_TRC_UNSPECIFIED ? f->color_trc : st->codecpar->color_trc;
+    if (trc == AVCOL_TRC_SMPTE2084) return HdrTransfer::PQ;
+    if (trc == AVCOL_TRC_ARIB_STD_B67) return HdrTransfer::HLG;
+    return HdrTransfer::None;
+}
+
+bool isBt2020(const AVFrame* f, const AVStream* st) {
+    const AVColorPrimaries pri =
+        f->color_primaries != AVCOL_PRI_UNSPECIFIED ? f->color_primaries : st->codecpar->color_primaries;
+    const AVColorSpace spc = f->colorspace != AVCOL_SPC_UNSPECIFIED ? f->colorspace : st->codecpar->color_space;
+    return pri == AVCOL_PRI_BT2020 || spc == AVCOL_SPC_BT2020_NCL || spc == AVCOL_SPC_BT2020_CL;
+}
+
 void rotateRgba(std::vector<uint8_t>& px, int& w, int& h, int cw) {
     if (cw == 0) return;
     std::vector<uint8_t> out(px.size());
@@ -139,7 +202,6 @@ void rotateRgba(std::vector<uint8_t>& px, int& w, int& h, int cw) {
     h = nh;
 }
 
-// Clockwise rotation needed to show the video upright (phone videos carry a display matrix).
 int displayRotation(const AVStream* st) {
     const AVPacketSideData* sd = av_packet_side_data_get(st->codecpar->coded_side_data,
                                                          st->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
@@ -150,13 +212,13 @@ int displayRotation(const AVStream* st) {
     return ((cw % 360) + 360) % 360;
 }
 
-// Converts c.frame to an upright, display-aspect, top-row-first RGBA image within maxEdge.
-bool frameToRgba(Ctx& c, const AVStream* st, int maxEdge, int rotation, std::vector<uint8_t>& px, int& w, int& h,
-                 std::string& err) {
-    const AVFrame* f = c.frame;
+bool frameToRgba(Ctx& c, const AVStream* st, int maxEdge, int rotation, bool hdrToneMap, std::vector<uint8_t>& px,
+                 int& w, int& h, std::string& err) {
+    const AVFrame* f = ensureCpuFrame(c, err);
+    if (!f) return false;
     AVRational sar = f->sample_aspect_ratio.num > 0 ? f->sample_aspect_ratio : st->sample_aspect_ratio;
     double dw = f->width, dh = f->height;
-    if (sar.num > 0 && sar.den > 0) dw = dw * sar.num / sar.den;  // anamorphic (DVD etc.)
+    if (sar.num > 0 && sar.den > 0) dw = dw * sar.num / sar.den;
     if (maxEdge > 0 && std::max(dw, dh) > maxEdge) {
         const double s = maxEdge / std::max(dw, dh);
         dw *= s;
@@ -164,37 +226,48 @@ bool frameToRgba(Ctx& c, const AVStream* st, int maxEdge, int rotation, std::vec
     }
     w = std::max(2, static_cast<int>(std::lround(dw)));
     h = std::max(2, static_cast<int>(std::lround(dh)));
-    c.sws = sws_getCachedContext(c.sws, f->width, f->height, static_cast<AVPixelFormat>(f->format), w, h,
-                                 AV_PIX_FMT_RGBA, SWS_AREA, nullptr, nullptr, nullptr);
-    if (!c.sws) {
-        err = "unsupported pixel format";
-        return false;
-    }
+    const HdrTransfer trc = hdrToneMap ? detectHdrTransfer(f, st) : HdrTransfer::None;
     const int srcRange = f->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
-    sws_setColorspaceDetails(c.sws, sws_getCoefficients(swsColorspace(f)), srcRange,
-                             sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-    px.assign(static_cast<size_t>(w) * h * 4, 0);
-    uint8_t* dst[4] = {px.data(), nullptr, nullptr, nullptr};
-    int dstStride[4] = {w * 4, 0, 0, 0};
-    sws_scale(c.sws, f->data, f->linesize, 0, f->height, dst, dstStride);
-    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;  // video is opaque
+
+    if (trc != HdrTransfer::None) {
+        // Preserve 10/12-bit precision via RGBA64LE, then apply PQ/HLG + BT.2020 -> BT.709 tone mapping.
+        c.sws = sws_getCachedContext(c.sws, f->width, f->height, static_cast<AVPixelFormat>(f->format), w, h,
+                                     AV_PIX_FMT_RGBA64LE, SWS_AREA, nullptr, nullptr, nullptr);
+        if (!c.sws) {
+            err = "unsupported HDR pixel format";
+            return false;
+        }
+        sws_setColorspaceDetails(c.sws, sws_getCoefficients(swsColorspace(f)), srcRange,
+                                 sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+        std::vector<uint16_t> rgba16(static_cast<size_t>(w) * h * 4, 0);
+        uint8_t* dst[4] = {reinterpret_cast<uint8_t*>(rgba16.data()), nullptr, nullptr, nullptr};
+        int dstStride[4] = {w * 8, 0, 0, 0};
+        sws_scale(c.sws, f->data, f->linesize, 0, f->height, dst, dstStride);
+        px.resize(static_cast<size_t>(w) * h * 4);
+        toneMapHdrRgba16ToSrgb8(rgba16.data(), w, h, trc, isBt2020(f, st), px.data());
+    } else {
+        c.sws = sws_getCachedContext(c.sws, f->width, f->height, static_cast<AVPixelFormat>(f->format), w, h,
+                                     AV_PIX_FMT_RGBA, SWS_AREA, nullptr, nullptr, nullptr);
+        if (!c.sws) {
+            err = "unsupported pixel format";
+            return false;
+        }
+        sws_setColorspaceDetails(c.sws, sws_getCoefficients(swsColorspace(f)), srcRange,
+                                 sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+        px.assign(static_cast<size_t>(w) * h * 4, 0);
+        uint8_t* dst[4] = {px.data(), nullptr, nullptr, nullptr};
+        int dstStride[4] = {w * 4, 0, 0, 0};
+        sws_scale(c.sws, f->data, f->linesize, 0, f->height, dst, dstStride);
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    }
     rotateRgba(px, w, h, rotation);
     return true;
 }
 
-}  // namespace
-
-bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std::mt19937& rng, int maxEdge,
-                      int count, std::vector<DecodedImage>& out, std::vector<double>& times, VideoMeta& meta,
-                      std::string& err) {
-    // Decoding from a random seek point makes the H.264 decoder complain about missing references
-    // ("mmco: unref short failure") although the frame is fine; keep ffmpeg's log to real errors.
+bool openVideo(Ctx& c, const std::string& path, const VideoGrabOptions& opts, int& si, VideoMeta& meta,
+               std::string& err) {
     static const bool quiet = (av_log_set_level(AV_LOG_FATAL), true);
     (void)quiet;
-    meta = VideoMeta{};
-    out.clear();
-    times.clear();
-    Ctx c;
     c.deadline.until = Clock::now() + kTimeout;
     c.fmt = avformat_alloc_context();
     if (!c.fmt) {
@@ -202,16 +275,15 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
         return false;
     }
     c.fmt->interrupt_callback = {interruptCb, &c.deadline};
-    c.fmt->probesize = 2 * 1024 * 1024;  // headers only: these files are opened for a few frames
+    c.fmt->probesize = 2 * 1024 * 1024;
     c.fmt->max_analyze_duration = AV_TIME_BASE;
-    int r = avformat_open_input(&c.fmt, path.c_str(), nullptr, nullptr);  // UTF-8 path (ffmpeg widens it on Windows)
+    int r = avformat_open_input(&c.fmt, path.c_str(), nullptr, nullptr);
     if (r < 0) {
         err = "cannot open (" + avErr(r) + ")";
         return false;
     }
     const AVCodec* codec = nullptr;
-    int si = av_find_best_stream(c.fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
-    // Stream info is only needed when the container header doesn't describe the video (AVI, TS).
+    si = av_find_best_stream(c.fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
     if (si < 0 || c.fmt->streams[si]->codecpar->width <= 0 || !codec) {
         if ((r = avformat_find_stream_info(c.fmt, nullptr)) < 0) {
             err = "no stream info (" + avErr(r) + ")";
@@ -228,7 +300,7 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
         err = "only cover art, no video";
         return false;
     }
-    for (unsigned i = 0; i < c.fmt->nb_streams; ++i)  // let the demuxer skip audio/subtitle packets
+    for (unsigned i = 0; i < c.fmt->nb_streams; ++i)
         if (static_cast<int>(i) != si) c.fmt->streams[i]->discard = AVDISCARD_ALL;
 
     if (c.fmt->duration != AV_NOPTS_VALUE && c.fmt->duration > 0) meta.duration = c.fmt->duration / double(AV_TIME_BASE);
@@ -244,11 +316,20 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
         err = "decoder setup failed";
         return false;
     }
-    c.dec->thread_count = 1;  // parallelism comes from the loader's worker threads
+    c.dec->thread_count = 1;
     c.dec->pkt_timebase = st->time_base;
+    if (opts.hwAccel) tryAttachHwAccel(c, codec);
     if ((r = avcodec_open2(c.dec, codec, nullptr)) < 0) {
-        err = "cannot open decoder (" + avErr(r) + ")";
-        return false;
+        // If hwaccel open failed, retry pure CPU decode.
+        if (c.hwDev) {
+            av_buffer_unref(&c.dec->hw_device_ctx);
+            av_buffer_unref(&c.hwDev);
+            r = avcodec_open2(c.dec, codec, nullptr);
+        }
+        if (r < 0) {
+            err = "cannot open decoder (" + avErr(r) + ")";
+            return false;
+        }
     }
     c.pkt = av_packet_alloc();
     c.frame = av_frame_alloc();
@@ -256,14 +337,41 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
         err = "out of memory";
         return false;
     }
+    return true;
+}
+
+DecodedImage cropAndFlip(const std::vector<uint8_t>& px, int w, int cx0, int cy0, int cx1, int cy1) {
+    DecodedImage img;
+    img.width = cx1 - cx0;
+    img.height = cy1 - cy0;
+    img.rgba.resize(static_cast<size_t>(img.width) * img.height * 4);
+    const size_t rowBytes = static_cast<size_t>(img.width) * 4;
+    for (int y = 0; y < img.height; ++y)
+        std::memcpy(&img.rgba[static_cast<size_t>(img.height - 1 - y) * rowBytes],
+                    &px[(static_cast<size_t>(cy0 + y) * w + cx0) * 4], rowBytes);
+    computeAccentColor(img);
+    return img;
+}
+
+}  // namespace
+
+bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std::mt19937& rng, int maxEdge,
+                      int count, std::vector<DecodedImage>& out, std::vector<double>& times, VideoMeta& meta,
+                      std::string& err) {
+    meta = VideoMeta{};
+    out.clear();
+    times.clear();
+    Ctx c;
+    int si = -1;
+    if (!openVideo(c, path, opts, si, meta, err)) return false;
+    AVStream* st = c.fmt->streams[si];
+    if (opts.keyframeOnly) c.dec->skip_frame = AVDISCARD_NONKEY;
 
     double w0 = 0.0, w1 = 0.0;
     videoTimeWindow(meta.duration, opts, w0, w1);
     const int rotation = displayRotation(st);
     const int maxTries = opts.rejectBlack ? 4 : 1;
     count = std::max(1, count);
-    // The window is split into `count` equal parts with one frame from a random time in each, so the
-    // frames of one file come from different scenes; in order, so the file is read front to back.
     for (int k = 0; k < count; ++k) {
         const double t0 = w0 + (w1 - w0) * k / count, t1 = w0 + (w1 - w0) * (k + 1) / count;
         std::vector<uint8_t> px;
@@ -276,11 +384,22 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
             seekTo(c, si, t, meta.duration, rng);
             std::string decErr;
             if (!decodeOne(c, si, decErr)) {
-                if (have) break;  // keep the earlier (dark) frame
-                err = decErr;
-                continue;
+                if (c.dec->skip_frame == AVDISCARD_NONKEY) {
+                    // Stream lacks keyframe flags: retry with full frame decode.
+                    c.dec->skip_frame = AVDISCARD_DEFAULT;
+                    seekTo(c, si, t, meta.duration, rng);
+                    if (!decodeOne(c, si, decErr)) {
+                        if (have) break;
+                        err = decErr;
+                        continue;
+                    }
+                } else {
+                    if (have) break;
+                    err = decErr;
+                    continue;
+                }
             }
-            if (!frameToRgba(c, st, maxEdge, rotation, px, w, h, err)) return !out.empty();
+            if (!frameToRgba(c, st, maxEdge, rotation, opts.hdrToneMap, px, w, h, err)) return !out.empty();
             ++meta.tries;
             const int64_t pts = c.frame->best_effort_timestamp;
             time = pts == AV_NOPTS_VALUE
@@ -290,27 +409,13 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
             if (opts.cropLetterbox) findLetterbox(px.data(), w, h, cx0, cy0, cx1, cy1);
             have = true;
             if (!opts.rejectBlack) break;
-            // Judge the picture without its bars, so letterboxed films aren't mistaken for dark frames.
-            std::vector<uint8_t> inner(static_cast<size_t>(cx1 - cx0) * (cy1 - cy0) * 4);
-            for (int y = cy0; y < cy1; ++y)
-                std::memcpy(&inner[static_cast<size_t>(y - cy0) * (cx1 - cx0) * 4],
-                            &px[(static_cast<size_t>(y) * w + cx0) * 4], static_cast<size_t>(cx1 - cx0) * 4);
-            if (!isMostlyBlack(inner.data(), cx1 - cx0, cy1 - cy0)) break;
+            if (!isMostlyBlackRect(px.data(), w, cx0, cy0, cx1, cy1)) break;
         }
         if (!have) {
-            if (out.empty()) continue;  // the first frames failed: still try the other parts
+            if (out.empty()) continue;
             break;
         }
-        // Crop and flip to bottom-row-first (GL / three.js flipY), like decodeImage().
-        DecodedImage img;
-        img.width = cx1 - cx0;
-        img.height = cy1 - cy0;
-        img.rgba.resize(static_cast<size_t>(img.width) * img.height * 4);
-        const size_t rowBytes = static_cast<size_t>(img.width) * 4;
-        for (int y = 0; y < img.height; ++y)
-            std::memcpy(&img.rgba[static_cast<size_t>(img.height - 1 - y) * rowBytes],
-                        &px[(static_cast<size_t>(cy0 + y) * w + cx0) * 4], rowBytes);
-        out.push_back(std::move(img));
+        out.push_back(cropAndFlip(px, w, cx0, cy0, cx1, cy1));
         times.push_back(time);
     }
     if (out.empty()) {
@@ -328,6 +433,65 @@ bool grabRandomFrame(const std::string& path, const VideoGrabOptions& opts, std:
     std::vector<double> times;
     if (!grabRandomFrames(path, opts, rng, maxEdge, 1, frames, times, meta, err)) return false;
     out = std::move(frames.front());
+    return true;
+}
+
+bool grabVideoClip(const std::string& path, const VideoGrabOptions& opts, std::mt19937& rng, int maxEdge,
+                   int maxFrames, float targetFps, std::vector<DecodedImage>& out, double& startTime,
+                   std::string& err) {
+    out.clear();
+    startTime = 0.0;
+    VideoMeta meta;
+    Ctx c;
+    int si = -1;
+    if (!openVideo(c, path, opts, si, meta, err)) return false;
+    AVStream* st = c.fmt->streams[si];
+
+    double w0 = 0.0, w1 = 0.0;
+    videoTimeWindow(meta.duration, opts, w0, w1);
+    const double t = w1 > w0 ? std::uniform_real_distribution<double>(w0, std::max(w0, w1 - 4.0))(rng) : w0;
+    seekTo(c, si, t, meta.duration, rng);
+    const int rotation = displayRotation(st);
+
+    const double stepSec = 1.0 / std::max(1.0f, targetFps);
+    double lastPts = -1e9;
+    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
+    bool haveCrop = false;
+    for (int guard = 0; guard < maxFrames * 6 && static_cast<int>(out.size()) < maxFrames; ++guard) {
+        c.deadline.until = Clock::now() + kTimeout;
+        std::string decErr;
+        if (!decodeOne(c, si, decErr)) break;
+        const int64_t pts = c.frame->best_effort_timestamp;
+        const double curSec =
+            pts == AV_NOPTS_VALUE
+                ? (lastPts < -1e8 ? t : lastPts + stepSec)
+                : (pts - (st->start_time != AV_NOPTS_VALUE ? st->start_time : 0)) * av_q2d(st->time_base);
+        if (lastPts > -1e8 && curSec - lastPts < stepSec * 0.85) continue;
+        std::vector<uint8_t> px;
+        int w = 0, h = 0;
+        if (!frameToRgba(c, st, maxEdge, rotation, opts.hdrToneMap, px, w, h, err)) break;
+        if (!haveCrop) {
+            cx0 = 0;
+            cy0 = 0;
+            cx1 = w;
+            cy1 = h;
+            if (opts.cropLetterbox) findLetterbox(px.data(), w, h, cx0, cy0, cx1, cy1);
+            if (opts.rejectBlack && isMostlyBlackRect(px.data(), w, cx0, cy0, cx1, cy1)) {
+                err = "dark clip";
+                return false;
+            }
+            haveCrop = true;
+            startTime = curSec;
+        }
+        lastPts = curSec;
+        out.push_back(cropAndFlip(px, w, cx0, cy0, cx1, cy1));
+    }
+    if (out.size() < 4) {
+        out.clear();
+        if (err.empty()) err = "clip too short";
+        return false;
+    }
+    err.clear();
     return true;
 }
 

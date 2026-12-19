@@ -49,6 +49,7 @@ void usage() {
         "  --frame-cap FPS      30 | 60 | 120 (vsync-locked; 120 desktop only), 0 = unlocked / vsync off\n"
         "  --windowed           window instead of fullscreen\n"
         "  --threads N          decode worker threads (default: auto)\n"
+        "  --web-remote [PORT]  enable embedded LAN HTTP remote control server (default port 8080)\n"
         "  --bench MODE         run MODE (floating|tunnel|grid|maze) and report frame times\n"
         "  --seconds N          benchmark duration (default 120)\n"
         "  --shot PNG           save a screenshot of the window once the scene has run for\n"
@@ -59,8 +60,8 @@ void usage() {
         "                       save them as PNG in ./grab-test/ and print timings, then exit\n"
 #endif
         "Windows screensaver arguments: /s (run), /c (settings), /p <hwnd> (preview); none = settings.\n"
-        "Keys: H settings, P performance overlay, R reload server config, F11 fullscreen, Esc quit,\n"
-        "      Ctrl+Q quit (Pi: stay stopped)\n");
+        "Keys: H settings, P performance, I now playing, Space pause, N next mode, F favorite,\n"
+        "      1-4 modes, 5 random, R reload config, F11 fullscreen, Esc quit, Ctrl+Q stop kiosk\n");
 }
 
 // "/s", "-S", "/c:1234", "/p 1234" -> mode letter and optional handle.
@@ -159,7 +160,11 @@ int realMain(int argc, char** argv) {
         else if (a == "--rotate") o.rotation = std::atoi(next("--rotate").c_str());
         else if (a == "--frame-cap") o.frameCap = std::atoi(next("--frame-cap").c_str());
         else if (a == "--threads") o.decodeThreads = std::atoi(next("--threads").c_str());
-        else if (a == "--bench") o.benchMode = next("--bench");
+        else if (a == "--web-remote") {
+            if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0])))
+                o.webRemotePort = std::atoi(argv[++i]);
+            else o.webRemotePort = 8080;
+        } else if (a == "--bench") o.benchMode = next("--bench");
         else if (a == "--shot") o.shotPath = next("--shot");
         else if (a == "--shot-delay") o.shotDelay = static_cast<float>(std::atof(next("--shot-delay").c_str()));
         else if (a == "--seconds") o.benchSeconds = static_cast<float>(std::atof(next("--seconds").c_str()));

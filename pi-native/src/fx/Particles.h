@@ -49,7 +49,8 @@ public:
     // Drawn this frame only (projectile heads); cleared by update().
     void addTransient(const Particle& p);
     void update(float dt);
-    void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity);
+    void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
+              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false);
     void clear() {
         ps_.clear();
         transient_.clear();

@@ -36,7 +36,18 @@ std::string slotName(int slot) {
 }
 }  // namespace
 
-VideoSource::VideoSource(std::shared_ptr<VideoIndex> index) : index_(std::move(index)) {}
+VideoSource::VideoSource(std::shared_ptr<VideoIndex> index) : index_(std::move(index)) {
+    poolThread_ = std::thread(&VideoSource::poolWriterLoop, this);
+}
+
+VideoSource::~VideoSource() {
+    {
+        std::lock_guard<std::mutex> lk(poolMu_);
+        poolStop_ = true;
+    }
+    poolCv_.notify_all();
+    if (poolThread_.joinable()) poolThread_.join();
+}
 
 void VideoSource::setOptions(const VideoGrabOptions& o) {
     std::lock_guard<std::mutex> lk(mu_);
@@ -92,22 +103,40 @@ void VideoSource::maybeSaveToPool(const DecodedImage& img) {
         slot = poolCount_ < kPoolSize ? poolCount_++
                                       : std::uniform_int_distribution<int>(0, kPoolSize - 1)(threadRng());
     }
-    // WebP wants the top row first, without alpha (video is opaque).
-    const int w = img.width, h = img.height;
-    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* src = &img.rgba[static_cast<size_t>(h - 1 - y) * w * 4];
-        uint8_t* dst = &rgb[static_cast<size_t>(y) * w * 3];
-        for (int x = 0; x < w; ++x) dst[x * 3] = src[x * 4], dst[x * 3 + 1] = src[x * 4 + 1], dst[x * 3 + 2] = src[x * 4 + 2];
+    std::lock_guard<std::mutex> lk(poolMu_);
+    if (poolQueue_.size() >= 4) return;  // writer busy: drop rather than stall decode workers
+    poolQueue_.push_back(PoolJob{std::move(dir), slot, img});
+    poolCv_.notify_one();
+}
+
+void VideoSource::poolWriterLoop() {
+    for (;;) {
+        PoolJob job;
+        {
+            std::unique_lock<std::mutex> lk(poolMu_);
+            poolCv_.wait(lk, [&] { return poolStop_ || !poolQueue_.empty(); });
+            if (poolStop_ && poolQueue_.empty()) return;
+            job = std::move(poolQueue_.front());
+            poolQueue_.pop_front();
+        }
+        const int w = job.img.width, h = job.img.height;
+        if (w <= 0 || h <= 0) continue;
+        std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* src = &job.img.rgba[static_cast<size_t>(h - 1 - y) * w * 4];
+            uint8_t* dst = &rgb[static_cast<size_t>(y) * w * 3];
+            for (int x = 0; x < w; ++x)
+                dst[x * 3] = src[x * 4], dst[x * 3 + 1] = src[x * 4 + 1], dst[x * 3 + 2] = src[x * 4 + 2];
+        }
+        uint8_t* webp = nullptr;
+        const size_t size = WebPEncodeRGB(rgb.data(), w, h, w * 3, 80.0f, &webp);
+        if (size > 0) {
+            const std::string base = job.dir + "/" + slotName(job.slot);
+            writeFileAtomic(base + ".txt", job.img.label.data(), job.img.label.size());
+            writeFileAtomic(base + ".webp", webp, size);
+        }
+        WebPFree(webp);
     }
-    uint8_t* webp = nullptr;
-    const size_t size = WebPEncodeRGB(rgb.data(), w, h, w * 3, 80.0f, &webp);
-    if (size > 0) {
-        const std::string base = dir + "/" + slotName(slot);
-        writeFileAtomic(base + ".txt", img.label.data(), img.label.size());
-        writeFileAtomic(base + ".webp", webp, size);
-    }
-    WebPFree(webp);
 }
 
 bool VideoSource::grabLive(int maxEdge, const std::string& key, DecodedImage& out, std::string& err) {

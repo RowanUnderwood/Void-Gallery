@@ -1,12 +1,13 @@
 #pragma once
-// Dear ImGui overlays: settings panel (replaces lil-gui), stats overlay (replaces stats.js),
-// loading overlay and toasts.
+// Dear ImGui overlays: modernized tabbed settings panel, stats overlay, loading/welcome cards,
+// Now Playing HUD, and toasts.
 
 #include <SDL.h>
 
 #include <string>
 
 #include "config/Config.h"
+#include "render/GlApi.h"
 
 namespace it {
 
@@ -15,36 +16,45 @@ class FrameStats;
 struct UiActions {
     bool modeChanged = false;
     std::string newMode;
-    bool rebuild = false;          // rebuild current mode scene
-    bool reloadSequence = false;   // image list changed (folder / quality / range / local folder)
-    bool resetReload = false;      // drop buffered textures and rebuild
-    bool lightsChanged = false;    // moving light count / colour mode
-    bool materialsChanged = false; // maze textures
+    bool rebuild = false;           // rebuild current mode scene
+    bool reloadSequence = false;    // image list changed (folder / quality / range / local folder)
+    bool resetReload = false;       // drop buffered textures and rebuild
+    bool lightsChanged = false;     // moving light count / colour mode
+    bool materialsChanged = false;  // maze textures
     bool anisoChanged = false;
     bool frameCapChanged = false;
     bool save = false;
     bool reloadServer = false;
     bool quit = false;
     // desktop / screensaver
-    bool sourceChanged = false;    // image source field applied
-    bool clearCustom = false;      // drop the drag & dropped files, back to server/folder images
+    bool sourceChanged = false;       // image source field applied
+    bool clearCustom = false;         // drop drag & dropped files, back to server/folder images
     bool toggleFullscreen = false;
-    bool saveAndClose = false;     // screensaver settings window: Save & Close
+    bool saveAndClose = false;        // screensaver settings window: Save & Close
     bool closeNoSave = false;
-    bool presetChanged = false;    // quality preset picked
+    bool presetChanged = false;       // hardware quality preset picked
+    bool moodChanged = false;         // artistic mood preset picked
     bool browseLocalFolder = false;   // folder picker for the image folder
     bool browseVideoFolder = false;   // folder picker for the video folder
     bool rescanVideos = false;
-    bool videoOptionsChanged = false; // skip / clean-up options (apply live, no reload)
+    bool videoOptionsChanged = false; // skip / clean-up / HDR / living-frame options
+    bool remoteChanged = false;       // web remote enabled/port changed
+    bool audioChanged = false;        // audio reactivity toggled
+    bool togglePause = false;
+    bool nextMode = false;
+    bool favoriteCurrent = false;
 };
 
-// What the settings panel needs to know about the running program.
 struct PanelContext {
-    bool configMode = false;       // Windows screensaver settings window (/c)
+    bool configMode = false;        // Windows screensaver settings window (/c)
     bool windowed = false;
     bool hasCustomFiles = false;
-    std::string pacing;            // frame pacing description
-    std::string videoStatus;       // video folder: scan progress / video count
+    bool paused = false;
+    bool remoteRunning = false;
+    int remotePort = 8080;
+    std::string pacing;             // frame pacing description
+    std::string videoStatus;        // video folder: scan progress / video count
+    GLuint mazeTex[3] = {0, 0, 0};  // wall / floor / ceiling thumbnails
 };
 
 struct StatsInfo {
@@ -64,8 +74,10 @@ struct StatsInfo {
     std::string modeStatus;
     std::string lastImage;
     std::string lastError;
-    std::string videoStats;  // video folder: grab times and failures
+    std::string videoStats;
     int renderW = 0, renderH = 0;
+    bool hdrActive = false;
+    int livingClips = 0;
 };
 
 class Ui {
@@ -81,6 +93,8 @@ public:
     UiActions settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc);
     void statsOverlay(const StatsInfo& info);
     void loadingOverlay(const std::string& title, const std::string& sub);
+    UiActions welcomeOverlay();  // first-run prompt when no source is configured
+    void nowPlayingOverlay(const std::string& label, bool paused);
     void toast(const std::string& msg, float seconds = 2.5f);
     bool toastActive() const;
     void setSoftwareCursor(bool on);  // ImGui draws the pointer (rotated displays)

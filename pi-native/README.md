@@ -1,36 +1,51 @@
-# Image Tunnel — native viewer (Raspberry Pi 5 kiosk + Windows screensaver)
+# Image Tunnel — native viewer (Raspberry Pi 5 kiosk, RTX Spark, Windows screensaver)
 
-A C++20 / SDL2 port of [`../index.html`](../index.html), originally built from
-[`../PI_NATIVE_PLAN.md`](../PI_NATIVE_PLAN.md). It shows the same four modes (floating, tunnel, grid, maze) plus a
-"random" mode. It reads the same asset layout produced by `process_assets.py` and uses the same v2.2 config files.
+A standalone C++20 / SDL2 native 3D image & video viewer and screensaver. The legacy web version (`../index.html`) is
+deprecated; all active rendering, audio, video, and artistic development targets the native codebase across three
+platforms:
 
-One codebase, two platforms:
+| | Raspberry Pi 5 | RTX Spark (Linux GPU / Windows ARM64) | Windows Desktop (e.g. RTX 5090) |
+|---|---|---|---|
+| Graphics | OpenGL ES 3.1 (Mesa V3D) | OpenGL 4.3+ core (`-DIT_GL_BACKEND=DESKTOP` or CLANGARM64) | OpenGL 4.3+ core via [glad](third_party/glad) |
+| Runs as | KMS/DRM kiosk under systemd | Fullscreen / windowed / kiosk | `ImageTunnel.scr` screensaver + `imagetunnel.exe` |
+| HTTP | libcurl | libcurl (Linux) / WinHTTP (Windows) | WinHTTP |
+| Frame cap | 30 / 60 (vsync) | 30 / 60 / 120 (vsync) or unlocked (VRR) | 30 / 60 / 120 (vsync) or unlocked (VRR) |
+| Pipeline | Direct SDR (60 fps) or linear HDR + ¼-res Kawase bloom (30 fps) | Linear `RGBA16F` HDR, AgX/PBR-Neutral/ACES, PCF soft shadows, GGX PBR, DoF | Linear `RGBA16F` HDR, 2× SSAA sharpened resolve, 8× MSAA, AgX/PBR-Neutral/ACES, DoF |
+| [Video folder](#video-folder) | Optional (`libav*` via `pkg-config`) | Yes (with HDR PQ/HLG tone mapping, NVDEC/VAAPI, Living Frames) | Yes (static FFmpeg, HDR PQ/HLG tone mapping, HW decode, Living Frames) |
+| LAN Web Remote | Yes (`--web-remote [port]` or Settings → System) | Yes | Yes |
 
-| | Raspberry Pi 5 | Windows |
-|---|---|---|
-| Graphics | OpenGL ES 3.1 (Mesa V3D) | OpenGL 4.3+ core via [glad](third_party/glad) |
-| Runs as | KMS/DRM kiosk under systemd | `ImageTunnel.scr` screensaver, plus `imagetunnel.exe` for the console |
-| HTTP | libcurl | WinHTTP |
-| Frame cap | 30 / 60 (vsync) | 30 / 60 / 120 (vsync) or unlocked (VRR) |
-| Limits | cut down for the Pi (see the plan, section 3) | the web version's full ranges, and more |
-| 3D SBS, roughness maps, "flip" maze transition, shadows on every spotlight, drag & drop images | no | yes |
-| [Video folder](#video-folder): random stills from your own videos | no | yes |
+See [Windows screensaver](#windows-screensaver) below for the Windows builds.
 
-See [Windows screensaver](#windows-screensaver) below for the Windows build.
-
-## Build (Linux / Raspberry Pi)
+## Build (Linux / Raspberry Pi 5 / RTX Spark)
 
 On Raspberry Pi OS (Bookworm or Trixie, 64-bit), or any Linux machine with Mesa:
 
 ```bash
 sudo apt-get install build-essential cmake ninja-build pkg-config git \
-    libsdl2-dev libgles-dev libegl-dev libwebp-dev libcurl4-openssl-dev nlohmann-json3-dev libglm-dev
+    libsdl2-dev libgles-dev libegl-dev libwebp-dev libcurl4-openssl-dev nlohmann-json3-dev libglm-dev \
+    libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Dear ImGui and stb are downloaded by CMake at configure time. glm and nlohmann/json are also
+On **Linux with an NVIDIA GPU (RTX Spark / DGX Spark / desktop Linux)**, enable the full Desktop OpenGL 4.3+
+pipeline (roughness/PBR, `RGBA16F` HDR, 4K textures, 120 Hz/VRR, GPU timer, 3D SBS, Living Frames) with
+`-DIT_GL_BACKEND=DESKTOP`:
+
+```bash
+sudo apt-get install build-essential cmake ninja-build pkg-config git \
+    libsdl2-dev libgl-dev libwebp-dev libcurl4-openssl-dev nlohmann-json3-dev libglm-dev \
+    libavformat-dev libavcodec-dev libswscale-dev libavutil-dev zenity
+cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DIT_GL_BACKEND=DESKTOP
+cmake --build build-desktop
+ctest --test-dir build-desktop --output-on-failure
+```
+
+`libav*` packages automatically enable the **Video Folder** source on Linux (`Video folder source: ON`); omit them if
+you only want image sources.
+
+Dear ImGui, Jolt Physics, and stb are downloaded by CMake at configure time. glm and nlohmann/json are also
 downloaded if they aren't installed.
 
 ## Run
@@ -47,11 +62,25 @@ SDL_VIDEODRIVER=kmsdrm ./build/imagetunnel --source http://192.168.1.10/
 
 | Key | Action |
 |---|---|
-| `H` | Settings panel (shows the mouse cursor) |
-| `P` | Performance overlay: fps, frame-time graph, draw calls, texture MB, SoC temperature, throttle flags |
-| `R` | Reload the server config and discard local settings (the old file is kept as `config.json.bak`) |
+| `H` | Modernized tabbed Settings panel (shows the mouse cursor) |
+| `P` | Performance overlay: fps, frame-time graph, draw calls, HDR/SDR, texture MB, SoC temp |
+| `I` | Toggle "Now Playing" caption for the front-most image / video frame |
+| `Space` | Pause / resume simulation |
+| `N` | Skip to next mode (with configured crossfade / warp / fade transition) |
+| `F` | Save the front-most image / video path to `favorites.txt` |
+| `1`–`4` / `5` | Jump directly to Floating / Tunnel / Grid / Maze, or toggle Random mode |
+| `R` | Reload the server config and discard local settings (kept as `config.json.bak`) |
+| `F11` / `Alt+Enter` | Toggle fullscreen (desktop) |
 | `Esc` | Quit. The systemd service restarts the app. |
 | `Ctrl+Q` | Quit and stay stopped (exit code 10) |
+
+### New Native Engine Capabilities
+
+- **Linear HDR Pipeline & Tone Mapping:** Renders 3D scenes into a linear `RGBA16F` (desktop) or `R11F_G11F_B10F` (Pi 5) framebuffer, runs a **4-level Dual Kawase HDR bloom** pyramid (¼-res start on Pi 5, ½-res on desktop), and finishes with selectable **AgX**, **Khronos PBR Neutral**, or **ACES** tone mapping, sharpened 2× SSAA resolve, optional Floating **Depth-of-Field bokeh**, and triangular IGN dithering (eliminating 8-bit dark fog banding).
+- **Static Maze Shadow Caching, Soft PCF Shadows & GGX PBR:** Maze spotlight shadow maps are cached per painting (near-zero steady-state shadow GPU cost), sampled with rotated Poisson-disk PCF, and shaded with Cook-Torrance GGX PBR + optional AmbientCG `_AmbientOcclusion` maps, baked architectural baseboards/crown molding, beveled frames, and satin canvas sheen.
+- **Video Folder Upgrades:** Fast **keyframe-only** random still grabbing, **PQ (ST 2084) & HLG BT.2020 → BT.709 HDR video tone mapping**, optional **NVDEC / D3D11VA / VA-API** hardware decode, dedicated background WebP pool writer, and optional **Living Frames** (2 s looping video clips on hero paintings and cards on desktop builds).
+- **Artistic Vision & Mood Presets:** Five curated mood presets (*Museum*, *Neon*, *Cinema*, *Chaos*, *Classic*) separate from GPU quality presets, **image-driven adaptive palette** tinting ambient/fog/lights, **volumetric Fresnel spotlight cones & drifting dust motes**, **procedural wormhole curvature** in Tunnel mode, **thin 3D card slabs** in Floating mode, **Z-wave & camera banking** in Grid mode, **Curator** auto-glancing nav & **Warp** transitions in Maze mode, **crossfade / warp** transitions in Random mode, and optional **Audio Reactive** loopback pulsing.
+- **Modern UI & LAN Web Remote:** Native-DPI TTF typography, 5-tab settings UI, per-model Light FX checklist (`disabledModels`) with theme pack buttons, Maze texture preview swatches, Windows multi-monitor screensaver spanning (`Run on All Monitors`), Linux folder picker (`zenity`/`kdialog`), and an embedded **LAN Web Remote** (`--web-remote [port]`, default `8080`) for controlling a Pi kiosk or Spark box from a phone.
 
 ## Windows screensaver
 
@@ -162,7 +191,7 @@ scroll out, so nothing is written to disk except the list of videos.
 - **Formats:** MP4/M4V, MKV, AVI, MOV, WMV, FLV, WebM, MPEG/VOB, TS/M2TS, OGV, with H.264, HEVC
   (8 and 10 bit), VP8/VP9, AV1, MPEG-1/2/4 (incl. DivX/XviD), WMV 1–3/VC-1, ProRes, MJPEG, Theora and
   Sorenson/VP6 Flash video. Files that can't be read are skipped (after two failures) and counted as unreadable.
-  HDR video is not tone-mapped, so it looks washed out.
+  HDR10 (PQ / ST 2084) and HLG BT.2020 video frames are automatically tone-mapped to SDR BT.709.
 - **Avoid intros & credits** (on by default) only picks frames from the middle of each video.
   - **auto:** up to 15 min, the whole video; up to 40 min, it skips the first 2 and last 4 minutes; longer,
     the first 4 and last 8.

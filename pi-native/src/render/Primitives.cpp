@@ -36,6 +36,51 @@ Geometry plane(float w, float h) {
     return g;
 }
 
+Geometry cardSlab(float thickness) {
+    Geometry g;
+    const float x = 0.5f, y = 0.5f, z = thickness * 0.5f;
+    // Front and back carry the full image UV; thin side edges sample the border so they read as dark rim.
+    appendQuad(g, {-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}, {0, 0, 1}, {1, 0, 0, 1});
+    appendQuad(g, {x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z}, {0, 0, -1}, {-1, 0, 0, 1});
+    // Edges map UV to (0,0) so uBevel darkens them cleanly into a matte frame rim.
+    auto rim = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2, glm::vec3 p3, glm::vec3 n) {
+        const uint32_t b = static_cast<uint32_t>(g.verts.size());
+        g.verts.push_back({p0, n, {0.0f, 0.0f}, {1, 0, 0, 1}});
+        g.verts.push_back({p1, n, {0.0f, 0.0f}, {1, 0, 0, 1}});
+        g.verts.push_back({p2, n, {0.0f, 0.0f}, {1, 0, 0, 1}});
+        g.verts.push_back({p3, n, {0.0f, 0.0f}, {1, 0, 0, 1}});
+        g.idx.insert(g.idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+    };
+    rim({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z}, {1, 0, 0});
+    rim({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z}, {-1, 0, 0});
+    rim({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z}, {0, 1, 0});
+    rim({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}, {0, -1, 0});
+    return g;
+}
+
+Geometry volumetricCone(int segments) {
+    Geometry g;
+    // Slight non-zero apex radius avoids degenerate normals near the lens.
+    const float r0 = 0.04f;
+    for (int row = 0; row <= 1; ++row) {
+        const float z = static_cast<float>(row);
+        const float r = row == 0 ? r0 : 1.0f;
+        for (int i = 0; i <= segments; ++i) {
+            const float th = 2.0f * kPi * i / segments;
+            const float c = std::cos(th), s = std::sin(th);
+            // Outward normal perpendicular to cone slope (dr/dz = 1 - r0).
+            const glm::vec3 n = glm::normalize(glm::vec3(c, s, -(1.0f - r0)));
+            g.verts.push_back({{c * r, s * r, z}, n, {static_cast<float>(i) / segments, z}, {-s, c, 0, 1}});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(segments + 1);
+    for (uint32_t i = 0; i < static_cast<uint32_t>(segments); ++i) {
+        const uint32_t a = i, b = i + 1, c = stride + i, d = stride + i + 1;
+        g.idx.insert(g.idx.end(), {a, c, b, b, c, d});
+    }
+    return g;
+}
+
 Geometry box(const glm::vec3& size, bool skipBack) {
     Geometry g;
     const glm::vec3 h = size * 0.5f;

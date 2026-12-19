@@ -13,6 +13,8 @@ namespace it {
 
 class FramePacer {
 public:
+    FramePacer() = default;
+    ~FramePacer();
     // Returns the swap interval to request.
     int configure(int capHz, double refreshHz);
     void beforeSwap();   // sleeps until the next frame slot when software limiting
@@ -25,6 +27,7 @@ private:
     double targetHz_ = 0.0;
     uint64_t next_ = 0;       // performance-counter tick of the next frame slot
     std::string desc_;
+    void* hiResTimer_ = nullptr;  // Windows high-resolution waitable timer HANDLE
 };
 
 }  // namespace it

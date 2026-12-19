@@ -1,46 +1,75 @@
 #include "modes/CardBatch.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "modes/Mode.h"
 #include "modes/MovingLights.h"
 
 namespace it {
 
+namespace {
+// Conservative sphere-vs-clip frustum test for shadow casters and cards.
+bool inFrustum(const glm::mat4& vp, const glm::vec3& center, float radius) {
+    const glm::vec4 c = vp * glm::vec4(center, 1.0f);
+    const float w = c.w + radius * 1.6f;
+    return c.z >= -w && c.z <= w && std::abs(c.x) <= w && std::abs(c.y) <= w;
+}
+}  // namespace
+
 void CardBatch::add(const gl::Mesh* mesh, const glm::mat4& model, const glm::mat3& uvXform, const GpuTexture* tex,
-                    const glm::mat4& view, float opacity, float burn) {
+                    const glm::mat4& view, float opacity, float burn, GLuint texOverride) {
     const float depth = -(view * model[3]).z;
     if (depth < -100.0f) return;  // well behind the camera
-    Item it{mesh, model, uvXform, tex, depth, burn};
+    const GLuint id = texOverride ? texOverride : tex->id;
+    Item it{mesh, model, uvXform, tex, id, depth, burn};
     if (tex->hasAlpha || opacity < 0.999f || burn >= 0.0f) blended_.push_back(it);
     else opaque_.push_back(it);
 }
 
 void CardBatch::draw(ModeContext& ctx) {
-    // Light FX spotlights: shadow maps first, then the spotlight variant of the card program.
+    const ModeSettings& s = ctx.cfg.cur();
+    const auto& pi = ctx.cfg.globals.pi;
+    const float audioGain = 1.0f + ctx.audioEnergy * static_cast<float>(pi.audioSensitivity) * 0.8f;
+
+    // Light FX spotlights: shadow maps first (with frustum culling per spot), then cardFx shader.
     const bool spots = ctx.lights.hasSpots();
     if (spots) {
+        const float casterR = static_cast<float>(s.imageSize) * 1.15f;
         ctx.lights.prepareShadows(ctx, [&](const glm::mat4& vp) {
             auto& d = ctx.gfx.depth;
             for (const auto* list : {&opaque_, &blended_})
                 for (const auto& it : *list) {
+                    if (!inFrustum(vp, glm::vec3(it.model[3]), casterR)) continue;
                     d.set("uMVP", vp * it.model);
                     it.mesh->draw();
                     ++ctx.gfx.drawCalls;
                 }
         });
     }
+    ctx.lights.uploadUbo(static_cast<float>(s.lightIntensity) * audioGain, ctx.frameIndex,
+                         caps::kDesktop ? 0 : std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw));
+
     auto& sh = spots ? ctx.gfx.cardFx : ctx.gfx.card;
-    const ModeSettings& s = ctx.cfg.cur();
     const float opacity = static_cast<float>(ctx.cfg.opacity);
     const float fog = static_cast<float>(s.fogDensity);
+    const glm::vec3 ambBase(static_cast<float>(s.ambientIntensity));
+    const glm::vec3 ambient = pi.adaptivePalette
+                                  ? glm::mix(ambBase, ambBase * (ctx.accentColor * 1.4f + 0.35f),
+                                             static_cast<float>(pi.adaptiveStrength))
+                                  : ambBase;
 
     sh.use();
     sh.set("uView", ctx.cam.view());
     sh.set("uProj", ctx.cam.proj());
-    sh.set("uAmbient", glm::vec3(static_cast<float>(s.ambientIntensity)));
+    sh.set("uAmbient", ambient);
+    sh.set("uFogColor", ctx.gfx.fogColor);
     sh.set("uFogDensity", fog);
     sh.set("uOpacity", opacity);
+    sh.set("uHdrOut", ctx.gfx.hdrOut ? 1 : 0);
+    sh.set("uSoftShadows", pi.softShadows ? 1 : 0);
+    sh.set("uBevel", pi.cardBevel ? 1 : 0);
+    sh.set("uBend", ctx.gfx.tunnelBend);
     if (spots) {
         sh.setArray("uShadowMats", ctx.lights.shadowMats(), 4);
         glActiveTexture(GL_TEXTURE2);
@@ -49,41 +78,25 @@ void CardBatch::draw(ModeContext& ctx) {
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_CULL_FACE);  // cards are double-sided
 
-    const auto& lights = ctx.lights.shade();
-    const float intensity = static_cast<float>(s.lightIntensity);
-    const int maxLights = std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw);
-
+    // Desktop and Pi both read directly from LightBlock UBO (zero per-card light uniform uploads!).
     float curBurn = -1.0f;
     sh.set("uBurn", curBurn);
+
+    // Track front-most visible card for Now Playing HUD and accumulate visible accent colours.
+    float bestFrontDepth = 1e30f;
+    const GpuTexture* frontTex = nullptr;
+    const glm::mat4 camVp = ctx.cam.proj() * ctx.cam.view();
+    const float cullR = static_cast<float>(s.imageSize) * (ctx.gfx.tunnelBend != glm::vec2(0.0f) ? 3.5f : 1.4f);
+
     auto drawItem = [&](const Item& it) {
-        int idx[caps::kMaxLightsPerDraw];
-        const int n = ctx.lights.nearest(glm::vec3(it.model[3]), maxLights, idx);
-        glm::vec3 pos[caps::kShaderLights], col[caps::kShaderLights];
-        float range[caps::kShaderLights];
-        glm::vec3 dir[caps::kShaderLights];
-        float cosO[caps::kShaderLights], cosP[caps::kShaderLights];
-        int shadow[caps::kShaderLights];
-        for (int i = 0; i < n; ++i) {
-            const auto& l = lights[idx[i]];
-            pos[i] = l.pos;
-            col[i] = l.color * intensity;
-            range[i] = l.cosOuter > -1.5f ? MovingLights::kSpotRange : MovingLights::kRange;
-            dir[i] = l.dir;
-            cosO[i] = l.cosOuter;
-            cosP[i] = l.cosPen;
-            shadow[i] = l.shadow;
+        if (it.depth > 20.0f && !inFrustum(camVp, glm::vec3(it.model[3]), cullR)) return;
+        if (it.depth > 15.0f && it.depth < bestFrontDepth) {
+            bestFrontDepth = it.depth;
+            frontTex = it.tex;
         }
-        sh.set("uNumLights", n);
-        if (n > 0) {
-            sh.setArray("uLightPos", pos, n);
-            sh.setArray("uLightColor", col, n);
-            sh.setArray("uLightRange", range, n);
-            if (spots) {
-                sh.setArray("uLightDir", dir, n);
-                sh.setArray("uLightCos", cosO, n);
-                sh.setArray("uLightPen", cosP, n);
-                sh.setArray("uLightShadow", shadow, n);
-            }
+        if (it.depth > 0.0f && it.depth < 700.0f) {
+            ctx.sampleAccentSum += it.tex->avgColor;
+            ++ctx.sampleAccentCount;
         }
         if (it.burn != curBurn) {
             curBurn = it.burn;
@@ -91,7 +104,7 @@ void CardBatch::draw(ModeContext& ctx) {
         }
         sh.set("uModel", it.model);
         sh.set("uUvXform", it.uv);
-        glBindTexture(GL_TEXTURE_2D, it.tex->id);
+        glBindTexture(GL_TEXTURE_2D, it.texId);
         it.mesh->draw();
         ++ctx.gfx.drawCalls;
     };
@@ -107,10 +120,15 @@ void CardBatch::draw(ModeContext& ctx) {
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        sh.set("uAlphaCut", 0.004f);  // skip fully transparent texels (saves blending bandwidth)
+        sh.set("uAlphaCut", 0.004f);
         for (const auto& it : blended_) drawItem(it);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
+    }
+
+    if (frontTex) {
+        ctx.frontKey = frontTex->key;
+        ctx.frontLabel = frontTex->label.empty() ? frontTex->key : frontTex->label;
     }
 }
 

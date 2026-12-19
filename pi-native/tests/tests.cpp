@@ -415,6 +415,75 @@ static void testLightPaths() {
     CHECK(std::abs(one[0].pos.z - (z + 15.0f)) < 1e-3f);
 }
 
+static void testHdrToneMapAndAccent() {
+    // 1. PQ HDR BT.2020 -> SDR BT.709: black stays black, mid/high values stay bounded and preserve hue.
+    uint16_t src[4 * 4] = {
+        0,     0,     0,     65535,  // black
+        33000, 33000, 33000, 65535,  // ~100 nits grey in PQ
+        44000, 36000, 24000, 65535,  // bright warm orange in PQ
+        60000, 60000, 60000, 65535,  // very bright highlight (~4000 nits)
+    };
+    uint8_t dst[4 * 4] = {};
+    toneMapHdrRgba16ToSrgb8(src, 4, 1, HdrTransfer::PQ, true, dst);
+    CHECK(dst[0] == 0 && dst[1] == 0 && dst[2] == 0 && dst[3] == 255);
+    CHECK(dst[4] > 60 && dst[4] < 245 && std::abs(dst[4] - dst[5]) <= 2);
+    CHECK(dst[8] > dst[9] && dst[9] > dst[10]);  // warm hue preserved
+    CHECK(dst[12] > 210 && dst[12] <= 255);
+
+    // 2. HLG transfer works smoothly too.
+    toneMapHdrRgba16ToSrgb8(src, 4, 1, HdrTransfer::HLG, true, dst);
+    CHECK(dst[0] == 0 && dst[12] > 180);
+
+    // 3. Accent color favors saturated pixels over dark/grey background.
+    DecodedImage img;
+    img.width = 48;
+    img.height = 48;
+    img.rgba.resize(48 * 48 * 4, 255);
+    for (int y = 0; y < 48; ++y)
+        for (int x = 0; x < 48; ++x) {
+            uint8_t* p = &img.rgba[(y * 48 + x) * 4];
+            if (x < 24) p[0] = 20, p[1] = 20, p[2] = 20;   // dark half
+            else p[0] = 240, p[1] = 60, p[2] = 20;         // vivid orange half
+            p[3] = 255;
+        }
+    computeAccentColor(img);
+    CHECK(img.avgColor[0] > img.avgColor[1] * 2.0f && img.avgColor[0] > 0.4f);
+
+    // 4. Zero-copy sub-rect black detection matches full-buffer detection.
+    std::mt19937 rng(42);
+    auto pic = framed(320, 180, 0, 30, 320, 150, rng);
+    CHECK(!isMostlyBlackRect(pic.data(), 320, 0, 30, 320, 150));
+    CHECK(isMostlyBlackRect(pic.data(), 320, 0, 0, 320, 28));
+}
+
+static void testNewConfigAndMoods() {
+    Config c;
+    CHECK(applyMoodPreset(c, "museum"));
+    CHECK(c.globals.pi.moodPreset == "museum");
+    CHECK(c.modes["maze"].navStyle == "curator");
+    CHECK(applyMoodPreset(c, "neon"));
+    CHECK(c.globals.pi.tunnelCurve);
+    CHECK(c.globals.pi.randomTransition == "warp");
+    CHECK(!applyMoodPreset(c, "bogus"));
+
+    c.globals.pi.maxTextureEdge = 4096;
+    c.globals.pi.textureMemoryMB = 8192;
+    c.clampToPlatform();
+    if (caps::kDesktop) {
+        CHECK(c.globals.pi.maxTextureEdge == 4096);
+        CHECK(c.globals.pi.textureMemoryMB == 8192);
+    } else {
+        CHECK(c.globals.pi.maxTextureEdge == 2048);
+        CHECK(c.globals.pi.textureMemoryMB == 2048);
+    }
+    const json j = c.toJson();
+    Config c2;
+    c2.apply(j);
+    CHECK(c2.globals.pi.moodPreset == "neon");
+    CHECK(c2.globals.pi.tunnelCurve);
+    CHECK(c2.globals.pi.toneMap == "agx");
+}
+
 int main() {
     testVideoTimeWindow();
     testLetterboxAndBlack();
@@ -429,6 +498,8 @@ int main() {
     testFxConfigRoundTrip();
     testLightPaths();
     testDownscale();
+    testHdrToneMapAndAccent();
+    testNewConfigAndMoods();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

@@ -9,15 +9,34 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(IT_BUILD_TESTS "Build unit tests" ON)
+# GL backend: AUTO picks DESKTOP on Windows and GLES on Linux/Pi (or pass -DIT_GL_BACKEND=DESKTOP
+# on Linux desktops / RTX Spark for OpenGL 4.3+ core, roughness/PBR, HDR, 120Hz/VRR, GpuTimer).
+set(IT_GL_BACKEND "AUTO" CACHE STRING "OpenGL backend: AUTO | DESKTOP | GLES")
+set_property(CACHE IT_GL_BACKEND PROPERTY STRINGS AUTO DESKTOP GLES)
 
-# Two platforms share this code:
-#   Linux / Raspberry Pi : OpenGL ES 3.1, KMS/DRM kiosk, libcurl            (deploy/install.sh)
-#   Windows (MSYS2 UCRT64 for x64, CLANGARM64 for ARM64): desktop OpenGL 4.3 via glad, WinHTTP,
-#     .scr screensaver, fully static
+# Three target tiers share this code:
+#   Raspberry Pi 5           : Linux + OpenGL ES 3.1, KMS/DRM kiosk, libcurl   (deploy/install.sh)
+#   RTX Spark / Linux GPU    : Linux + Desktop OpenGL 4.3+ via glad, FFmpeg    (-DIT_GL_BACKEND=DESKTOP)
+#   Windows (x64 / ARM64)    : Desktop OpenGL 4.3+ via glad, WinHTTP, .scr, static FFmpeg
 if(WIN32)
   set(IT_WINDOWS ON)
   enable_language(RC)
 endif()
+
+if(IT_GL_BACKEND STREQUAL "AUTO")
+  if(IT_WINDOWS)
+    set(IT_USE_DESKTOP_GL ON)
+  else()
+    set(IT_USE_DESKTOP_GL OFF)
+  endif()
+elseif(IT_GL_BACKEND STREQUAL "DESKTOP")
+  set(IT_USE_DESKTOP_GL ON)
+elseif(IT_GL_BACKEND STREQUAL "GLES")
+  set(IT_USE_DESKTOP_GL OFF)
+else()
+  message(FATAL_ERROR "Invalid IT_GL_BACKEND='${IT_GL_BACKEND}' (expected AUTO, DESKTOP, or GLES)")
+endif()
+message(STATUS "OpenGL backend: ${IT_GL_BACKEND} -> Desktop GL=${IT_USE_DESKTOP_GL}")
 
 find_package(Threads REQUIRED)
 include(FetchContent)
@@ -41,7 +60,7 @@ if(IT_WINDOWS)
   target_compile_definitions(it_platform INTERFACE IT_DESKTOP_GL IT_WINDOWS UNICODE _UNICODE NOMINMAX)
   target_include_directories(it_platform INTERFACE ${WEBP_INCLUDE})
   target_link_libraries(it_platform INTERFACE
-    glad SDL2::SDL2-static ${WEBP_STATIC} ${SHARPYUV_STATIC} winhttp opengl32 dwmapi ole32 uuid shell32
+    glad SDL2::SDL2-static ${WEBP_STATIC} ${SHARPYUV_STATIC} winhttp ws2_32 opengl32 dwmapi ole32 uuid shell32
     Threads::Threads)
   set(IMGUI_GL_DEFS "")
   # Fully static executables. -static-libgcc/-static-libstdc++ are GCC-only; clang needs just -static.
@@ -53,7 +72,7 @@ if(IT_WINDOWS)
 
   # Video-folder image source: a static, decode-only LGPL FFmpeg built by
   # tools/windows/build-ffmpeg.sh. Without it the build still works, just without that source.
-  option(IT_VIDEO "Video-folder image source (needs IT_FFMPEG_DIR)" ON)
+  option(IT_VIDEO "Video-folder image source (needs IT_FFMPEG_DIR on Windows or libav* on Linux)" ON)
   set(IT_FFMPEG_DIR "H:/imagetunnel-deps/ffmpeg" CACHE PATH "Prefix of the static FFmpeg build")
   if(IT_VIDEO)
     set(_ff "")
@@ -81,12 +100,36 @@ if(IT_WINDOWS)
 else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-  pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
   pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
   find_package(CURL REQUIRED)
-  target_link_libraries(it_platform INTERFACE
-    PkgConfig::SDL2 PkgConfig::GLES PkgConfig::WEBP CURL::libcurl Threads::Threads)
-  set(IMGUI_GL_DEFS IMGUI_IMPL_OPENGL_ES3)
+  if(IT_USE_DESKTOP_GL)
+    find_package(OpenGL REQUIRED COMPONENTS OpenGL)
+    add_library(glad STATIC third_party/glad/src/gl.c)
+    target_include_directories(glad PUBLIC third_party/glad/include)
+    target_compile_definitions(it_platform INTERFACE IT_DESKTOP_GL)
+    target_link_libraries(it_platform INTERFACE
+      glad OpenGL::GL ${CMAKE_DL_LIBS} PkgConfig::SDL2 PkgConfig::WEBP CURL::libcurl Threads::Threads)
+    set(IMGUI_GL_DEFS "")
+  else()
+    pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
+    target_link_libraries(it_platform INTERFACE
+      PkgConfig::SDL2 PkgConfig::GLES PkgConfig::WEBP CURL::libcurl Threads::Threads)
+    set(IMGUI_GL_DEFS IMGUI_IMPL_OPENGL_ES3)
+  endif()
+
+  # Video-folder image source on Linux (RTX Spark / Pi 5): auto-enabled when libav* dev packages exist.
+  option(IT_VIDEO "Video-folder image source (needs IT_FFMPEG_DIR on Windows or libav* on Linux)" ON)
+  if(IT_VIDEO)
+    pkg_check_modules(FFMPEG QUIET IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+    if(FFMPEG_FOUND)
+      target_compile_definitions(it_platform INTERFACE IT_VIDEO)
+      target_link_libraries(it_platform INTERFACE PkgConfig::FFMPEG)
+      message(STATUS "Video folder source: ON (system FFmpeg via pkg-config)")
+    else()
+      set(IT_VIDEO OFF)
+      message(STATUS "Video folder source: OFF (install libavformat-dev libavcodec-dev libswscale-dev libavutil-dev to enable)")
+    endif()
+  endif()
 endif()
 
 # Jolt Physics (floating mode's optional rigid-body collisions). Portable x86 build: SSE4.2 only,
@@ -166,6 +209,7 @@ add_library(itcore STATIC
   src/assets/TextureStreamer.cpp
   src/assets/VideoFrameUtil.cpp
   src/assets/VideoIndex.cpp
+  src/assets/LivingFrames.cpp
   src/render/Gl.cpp
   src/render/Primitives.cpp
   src/render/Renderer.cpp
@@ -189,6 +233,8 @@ add_library(itcore STATIC
   src/util/FramePacer.cpp
   src/util/GpuTimer.cpp
   src/util/Thermal.cpp
+  src/util/WebRemote.cpp
+  src/util/AudioReactive.cpp
   src/platform/Platform.cpp
   src/App.cpp)
 if(IT_VIDEO)

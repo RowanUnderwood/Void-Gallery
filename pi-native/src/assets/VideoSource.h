@@ -11,10 +11,12 @@
 //   has hundreds of different pictures within seconds instead of waiting on the disks.
 
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "assets/Decoder.h"
@@ -32,7 +34,9 @@ public:
     static constexpr const char* kPoolPrefix = "pool:";  // key prefix for warm-start pool files
 
     explicit VideoSource(std::shared_ptr<VideoIndex> index);
+    ~VideoSource() override;
 
+    const std::shared_ptr<VideoIndex>& index() const { return index_; }
     void setOptions(const VideoGrabOptions& o);
     VideoGrabOptions options() const;
 
@@ -71,6 +75,19 @@ private:
     std::string poolDir_;
     int poolCount_ = 0;  // slots filled so far (0..kPoolSize)
     std::chrono::steady_clock::time_point lastPoolSave_{};
+
+    // Dedicated background writer for warm-start pool WebP encoding so decode workers never block.
+    struct PoolJob {
+        std::string dir;
+        int slot;
+        DecodedImage img;
+    };
+    void poolWriterLoop();
+    std::mutex poolMu_;
+    std::condition_variable poolCv_;
+    std::deque<PoolJob> poolQueue_;
+    bool poolStop_ = false;
+    std::thread poolThread_;
 };
 
 }  // namespace it

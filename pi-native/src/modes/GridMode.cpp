@@ -91,14 +91,20 @@ void GridMode::processSpawns() {
     }
 }
 
-void GridMode::update(float dt, float) {
+void GridMode::update(float dt, float time) {
+    time_ = time;
     processSpawns();
     const float speed = static_cast<float>(s().cameraSpeed);
     const float move = speed * dt * 100.0f;
     auto& cam = ctx_.cam;
     const glm::vec2 look = target_ + ctx_.mouse * 50.0f;
-    cam.pos.x += (look.x - cam.pos.x) * dt * (speed * 0.5f);
+    const float vx = (look.x - cam.pos.x) * (speed * 0.5f);
+    cam.pos.x += vx * dt;
     cam.pos.y += (look.y - cam.pos.y) * dt * (speed * 0.5f);
+    // Smooth banking roll into lateral camera turns when gridWave is enabled.
+    const float wantRoll = ctx_.cfg.globals.pi.gridWave ? std::clamp(-vx * 0.0022f, -0.14f, 0.14f) : 0.0f;
+    roll_ += (wantRoll - roll_) * std::min(1.0f, dt * 4.0f);
+    cam.rot = quatXYZ(0.0f, 0.0f, roll_);
     for (int i = 0; i < static_cast<int>(layers_.size()); ++i) {
         layers_[i].z += move;
         auto& tiles = layers_[i].tiles;
@@ -183,6 +189,8 @@ std::string GridMode::status() const {
 void GridMode::render() {
     const glm::mat4 view = ctx_.cam.view();
     const float opacity = static_cast<float>(ctx_.cfg.opacity);
+    const bool wave = ctx_.cfg.globals.pi.gridWave;
+    ctx_.gfx.tunnelBend = glm::vec2(0.0f);
     // Frustum-ish cull: skip tiles far outside the view cone (cheap, saves draw calls at 12x12).
     const float tanHalf = std::tan(glm::radians(ctx_.cam.fovDeg * 0.5f));
     batch_.clear();
@@ -193,7 +201,10 @@ void GridMode::render() {
         const float halfW = halfH * ctx_.cam.aspect + s().imageSize;
         for (const auto& t : l.tiles) {
             if (std::abs(t.xy.x - ctx_.cam.pos.x) > halfW || std::abs(t.xy.y - ctx_.cam.pos.y) > halfH) continue;
-            glm::mat4 m = glm::translate(glm::mat4(1.0f), {t.xy, l.z});
+            const float zOff = wave ? std::sin(t.xy.x * 0.014f + time_ * 1.1f) *
+                                          std::cos(t.xy.y * 0.014f + time_ * 0.85f) * 18.0f
+                                    : 0.0f;
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), {t.xy, l.z + zOff});
             m = glm::scale(m, glm::vec3(t.size, 1.0f));
             batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), t.tex.get(), view, opacity, t.burn);
         }

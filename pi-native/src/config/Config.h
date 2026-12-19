@@ -91,7 +91,7 @@ struct PiSettings {
     int textureMemoryMB = 600;         // budget used to pick per-mode texture size
     std::string localFolder;           // replaces browser upload: images loaded from this directory
     bool useLocalFolder = false;
-    // Video folder (Windows build with ffmpeg only): random stills grabbed from the videos under
+    // Video folder (IT_VIDEO builds with ffmpeg): random stills grabbed from the videos under
     // videoFolder (searched recursively) as the images are needed.
     bool useVideoFolder = false;
     std::string videoFolder;
@@ -102,6 +102,39 @@ struct PiSettings {
     double videoMinLengthSec = 60.0;   // skip shorter videos (samples, trailers)
     bool videoRejectBlack = true;      // retry dark / flat frames (fades, scene cuts)
     bool videoCropLetterbox = true;    // cut off black bars
+    bool videoHwAccel = true;          // NVDEC / D3D11VA / VA-API hardware decode when available
+    bool videoHdrToneMap = true;       // PQ / HLG BT.2020 -> SDR BT.709 tone mapping
+    bool videoKeyframeOnly = true;     // fast keyframe-only random still grab
+    bool livingFrames = false;         // desktop/video: short looping video clips on hero frames
+    int livingFramesCount = 3;         // number of concurrent living clips (1..6)
+
+    // HDR rendering, post-processing & quality
+    bool hdrPipeline = false;          // set true on desktop presets; optional on Pi 5
+    std::string toneMap = "agx";       // "agx" | "pbr_neutral" | "aces" | "none"
+    double exposure = 1.0;             // post-process exposure multiplier
+    bool softShadows = false;          // rotated Poisson-disk PCF shadows (on by default on desktop)
+    bool dofEnabled = false;           // desktop Floating mode depth-of-field bokeh
+    double dofStrength = 0.35;
+
+    // Artistic vision & atmosphere
+    std::string moodPreset = "custom"; // "museum" | "neon" | "cinema" | "chaos" | "classic" | "custom"
+    bool adaptivePalette = true;       // image-driven ambient/fog/light accent tinting
+    double adaptiveStrength = 0.35;    // 0..1
+    bool volumetricLights = true;      // translucent Fresnel spotlight cones
+    bool dustMotes = true;             // atmospheric drifting dust specks catching light
+    bool tunnelCurve = false;          // procedural wormhole spline bend in tunnel mode
+    double tunnelCurveStrength = 0.5;  // 0..1
+    bool cardBevel = false;            // subtle dark bevel rim / thin 3D slab edge (on by default on desktop)
+    bool gridWave = true;              // gentle Z-wave undulation + camera turn banking
+    std::string randomTransition = "fade";       // "fade" | "crossfade" | "warp" (crossfade default on desktop)
+    bool audioReactive = false;        // optional system audio loopback pulse
+    double audioSensitivity = 0.6;     // 0..2
+
+    // UX, kiosk & screensaver
+    bool showNowPlaying = false;       // subtle corner caption of the front-most image/video
+    bool multiMonitorAll = false;      // Windows /s: render across secondary monitors too
+    bool webRemote = false;            // embedded LAN HTTP remote control server
+    int webRemotePort = 8080;
 };
 
 // "Light FX" for floating / tunnel / grid (native builds only; stored under globals.fx, which the web
@@ -218,10 +251,12 @@ struct Config {
 
 std::string qualityFolder(const std::string& quality);  // "" | "halfres/" | "quarterres/"
 
-// Desktop quality presets: "low" | "medium" | "high" | "ultra". Sets render quality only (scale,
-// MSAA, shadows, lights per draw, material maps, texture size, anisotropy, image resolution),
-// never scene content (counts, sizes, speeds).
-// Returns false for unknown names (e.g. "custom", which leaves everything as is).
+// Desktop / Pi quality presets ("low" | "medium" | "high" | "ultra" on desktop; "performance" |
+// "quality" on Pi). Sets render quality only, never scene content.
 bool applyQualityPreset(Config& c, const std::string& name);
+
+// Artistic / mood presets ("museum" | "neon" | "cinema" | "chaos" | "classic"). Tunes atmosphere,
+// lighting, Light FX chaos, and mode aesthetics without touching GPU quality budgets.
+bool applyMoodPreset(Config& c, const std::string& name);
 
 }  // namespace it

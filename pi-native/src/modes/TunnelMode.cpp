@@ -1,7 +1,9 @@
 #include "modes/TunnelMode.h"
 
 #include <algorithm>
+#include <cmath>
 
+#include "assets/LivingFrames.h"
 #include "modes/MovingLights.h"
 #include "modes/TunnelUv.h"
 #include "render/Primitives.h"
@@ -169,14 +171,27 @@ void TunnelMode::update(float dt, float time) {
 void TunnelMode::render() {
     const glm::mat4 view = ctx_.cam.view();
     const float opacity = static_cast<float>(ctx_.cfg.opacity);
+    const auto& pi = ctx_.cfg.globals.pi;
+    if (pi.tunnelCurve) {
+        const float k = static_cast<float>(pi.tunnelCurveStrength) * 2.2f;
+        ctx_.gfx.tunnelBend = {std::sin(ctx_.time * 0.27f) * k, std::cos(ctx_.time * 0.21f) * k * 0.7f};
+    } else {
+        ctx_.gfx.tunnelBend = glm::vec2(0.0f);
+    }
+    const int liveSlots = ctx_.living ? ctx_.living->activeClipCount() : 0;
     batch_.clear();
-    for (const auto& t : tiles_) {
+    for (size_t i = 0; i < tiles_.size(); ++i) {
+        const auto& t = tiles_[i];
         glm::mat4 m = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, t.z});
         m = glm::rotate(m, t.col * segmentAngle_ + kPi / 2.0f, {0.0f, 0.0f, 1.0f});
-        batch_.add(&segment_, m, t.uv, t.tex.get(), view, opacity, t.burn);
+        GLuint liveTex = 0;
+        if (liveSlots > 0 && !t.tex->hasAlpha && (i % 9 == 0))
+            liveTex = ctx_.living->textureForSlot((i / 9) % static_cast<size_t>(liveSlots));
+        batch_.add(&segment_, m, t.uv, t.tex.get(), view, opacity, t.burn, liveTex);
     }
     debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);
+    ctx_.gfx.tunnelBend = glm::vec2(0.0f);
     ctx_.lights.draw(ctx_);
 }
 

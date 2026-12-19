@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 
+#include "assets/LivingFrames.h"
 #include "render/Primitives.h"
 
 namespace it {
@@ -19,7 +21,7 @@ constexpr float kLightRadius = 120.0f;   // paintings further than this never ge
 constexpr float kExitRadius = 200.0f;
 constexpr float kExitIntensity = 2000.0f;
 constexpr float kExitRange = 150.0f;
-constexpr float kFadeTime = 0.4f;
+constexpr float kFadeTime = 0.45f;
 constexpr float kSpotFadeTime = 0.2f;
 
 void dirDelta(char d, int& dr, int& dc) {
@@ -30,7 +32,7 @@ void dirDelta(char d, int& dr, int& dc) {
         default: dr = 0; dc = 1; break;  // 'E'
     }
 }
-float faceRotY(char d) {  // FACE_ROT_Y
+float faceRotY(char d) {
     switch (d) {
         case 'N': return 0.0f;
         case 'S': return kPi;
@@ -38,7 +40,7 @@ float faceRotY(char d) {  // FACE_ROT_Y
         default: return -kPi / 2;
     }
 }
-float paintingRotY(char d) {  // PAINTING_ROT_Y
+float paintingRotY(char d) {
     switch (d) {
         case 'N': return kPi;
         case 'S': return 0.0f;
@@ -47,7 +49,7 @@ float paintingRotY(char d) {  // PAINTING_ROT_Y
     }
 }
 struct Turns { char straight, right, left, back; };
-Turns turnMap(char facing) {  // TURN_MAP
+Turns turnMap(char facing) {
     switch (facing) {
         case 'N': return {'N', 'E', 'W', 'S'};
         case 'S': return {'S', 'W', 'E', 'N'};
@@ -57,7 +59,6 @@ Turns turnMap(char facing) {  // TURN_MAP
 }
 glm::vec3 cellToWorld(int row, int col) { return {col * kMazeCell, kEyeHeight, row * kMazeCell}; }
 
-// Basis whose +Z points from `from` to `to` (Object3D.lookAt for non-camera objects).
 glm::mat4 lookAtBasis(const glm::vec3& from, const glm::vec3& to) {
     const glm::vec3 z = glm::normalize(to - from);
     glm::vec3 up(0, 1, 0);
@@ -81,6 +82,7 @@ MazeMode::~MazeMode() {
         if (m.color) glDeleteTextures(1, &m.color);
         if (m.normal) glDeleteTextures(1, &m.normal);
         if (m.rough) glDeleteTextures(1, &m.rough);
+        if (m.ao) glDeleteTextures(1, &m.ao);
     }
     if (shadowFbo_) glDeleteFramebuffers(1, &shadowFbo_);
     if (shadowTex_) glDeleteTextures(1, &shadowTex_);
@@ -91,7 +93,7 @@ size_t MazeMode::texturesNeeded() const { return static_cast<size_t>(ctx_.cfg.cu
 bool MazeMode::busy() const {
     if (!built_) return true;
     for (const auto& m : mats_)
-        if (m.pending > 0 && !m.color) return true;  // first load only; swaps happen in place
+        if (m.pending > 0 && !m.color) return true;
     return false;
 }
 
@@ -116,21 +118,21 @@ void MazeMode::requestMaterial(int surface, const std::string& name) {
     const uint64_t token = m.token;
     const int aniso = std::min(ctx_.cfg.cur().anisotropyLevel, caps::kMaxAnisotropy);
 
-    // kind: 0 colour (sRGB), 1 normal, 2 roughness (both linear)
+    // kind: 0 colour (sRGB), 1 normal, 2 roughness, 3 optional AO (all non-colour are linear)
     auto finish = [this, surface, token, aniso](int kind, bool ok, DecodedImage&& img, const std::string& err) {
         Material& mat = mats_[surface];
-        if (mat.token != token) return;  // superseded by a newer request
-        --mat.pending;
+        if (mat.token != token) return;
+        if (kind < 3) --mat.pending;
         if (!ok) {
-            std::fprintf(stderr, "[maze] texture load failed: %s\n", err.c_str());
+            if (kind < 3) std::fprintf(stderr, "[maze] texture load failed: %s\n", err.c_str());
             return;
         }
-        GLuint& slot = kind == 0 ? mat.color : kind == 1 ? mat.normal : mat.rough;
+        GLuint& slot = kind == 0 ? mat.color : kind == 1 ? mat.normal : kind == 2 ? mat.rough : mat.ao;
         if (slot) glDeleteTextures(1, &slot);
         slot = gl::createTexture(img, gl::TextureOptions{kind == 0, true, true, aniso});
     };
-    const char* suffixes[3] = {"_Color.", "_NormalGL.", "_Roughness."};
-    const int kinds = caps::kDesktop ? 3 : 2;
+    const char* suffixes[4] = {"_Color.", "_NormalGL.", "_Roughness.", "_AmbientOcclusion."};
+    const int kinds = caps::kDesktop ? 4 : 2;
     const int edge = caps::kDesktop ? 2048 : 1024;
     for (int kind = 0; kind < kinds; ++kind) {
         ctx_.loader.load(ctx_.source, base + suffixes[kind] + ext, edge,
@@ -157,19 +159,33 @@ void MazeMode::setAnisotropy(int level) {
         if (m.color) gl::setAnisotropy(m.color, level);
         if (m.normal) gl::setAnisotropy(m.normal, level);
         if (m.rough) gl::setAnisotropy(m.rough, level);
+        if (m.ao) gl::setAnisotropy(m.ao, level);
     }
 }
 
 float MazeMode::frameSquish() const {
-    // CSS rotateY(90deg) without perspective, as index.html's regenerateMaze() did: the frame
-    // narrows to nothing and opens again.
     if (regen_ == Regen::None || ctx_.cfg.globals.pi.regenTransition != "flip") return 1.0f;
     return std::cos(smoothstep01(fade_) * kPi * 0.5f);
 }
 
+float MazeMode::frameWarp() const {
+    if (regen_ == Regen::None || ctx_.cfg.globals.pi.regenTransition != "warp") return 0.0f;
+    return smoothstep01(fade_);
+}
+
 void MazeMode::resetSpotColors() {
-    const bool random = ctx_.cfg.cur().lightColorMode == "random";
-    for (auto& sp : spots_) sp.srgb = random ? hslToRgb(frand(), 1.0f, 0.5f) : hexColor(0xfff5e0);
+    const std::string& mode = ctx_.cfg.cur().lightColorMode;
+    const glm::vec3 accentSrgb =
+        glm::pow(glm::clamp(ctx_.accentColor, glm::vec3(0.05f), glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
+    for (auto& sp : spots_) {
+        if (mode == "random") sp.srgb = hslToRgb(frand(), 1.0f, 0.5f);
+        else if (mode == "adaptive") sp.srgb = glm::mix(hexColor(0xfff5e0), accentSrgb, 0.55f);
+        else sp.srgb = hexColor(0xfff5e0);
+    }
+}
+
+void MazeMode::invalidateShadowCache() {
+    for (int& p : cachedLayerPainting_) p = -1;
 }
 
 // ----------------------------------------------------------------------------- build
@@ -183,6 +199,7 @@ void MazeMode::enter() {
 
 void MazeMode::exit() {
     clearMaze();
+    dust_.clear();
     built_ = false;
 }
 
@@ -199,29 +216,46 @@ void MazeMode::clearMaze() {
         sp.level = 0.0f;
     }
     exitVisible_ = false;
+    invalidateShadowCache();
 }
 
 void MazeMode::buildMaze() {
     clearMaze();
+    ++mazeGen_;
     const ModeSettings& m = ctx_.cfg.cur();
     grid_.generate(std::clamp(m.mazeComplexity, 5, caps::kMaxMazeComplexity), rng_);
     const int n = grid_.size();
 
-    // Walls: only faces bordering an open cell (index.html drew full boxes for every wall cell).
+    // Walls + architectural baseboard & crown molding baked into one static mesh (zero extra draw calls).
     const auto faces = grid_.wallFaces();
     {
         prim::Geometry g;
-        g.verts.reserve(faces.size() * 4);
-        g.idx.reserve(faces.size() * 6);
+        g.verts.reserve(faces.size() * 12);
+        g.idx.reserve(faces.size() * 18);
+        const float hw = kMazeCell * 0.5f;
         for (const auto& f : faces) {
             const glm::vec3 nrm(static_cast<float>(f.dc), 0.0f, static_cast<float>(f.dr));
-            const glm::vec3 t(static_cast<float>(f.dr), 0.0f, static_cast<float>(-f.dc));  // cross(up, n)
+            const glm::vec3 t(static_cast<float>(f.dr), 0.0f, static_cast<float>(-f.dc));
             const glm::vec3 c(f.col * kMazeCell + f.dc * kMazeCell * 0.5f, 0.0f,
                               f.row * kMazeCell + f.dr * kMazeCell * 0.5f);
             const glm::vec3 lo(0, -4.0f, 0), hi(0, kWallHeight, 0);
-            const float hw = kMazeCell * 0.5f;
             prim::appendQuad(g, c - t * hw + lo, c + t * hw + lo, c + t * hw + hi, c - t * hw + hi, nrm,
                              glm::vec4(t, 1.0f));
+            // Subtle architectural baseboard (bottom trim) and crown molding (ceiling cornice).
+            const glm::vec3 baseOut = nrm * 0.42f;
+            prim::appendQuad(g, c - t * hw + baseOut, c + t * hw + baseOut,
+                             c + t * hw + baseOut + glm::vec3(0, 1.4f, 0),
+                             c - t * hw + baseOut + glm::vec3(0, 1.4f, 0), nrm, glm::vec4(t, 1.0f), {1.0f, 0.12f});
+            prim::appendQuad(g, c - t * hw + baseOut + glm::vec3(0, 1.4f, 0),
+                             c + t * hw + baseOut + glm::vec3(0, 1.4f, 0),
+                             c + t * hw + glm::vec3(0, 1.55f, 0), c - t * hw + glm::vec3(0, 1.55f, 0),
+                             glm::vec3(0, 1, 0), glm::vec4(t, 1.0f), {1.0f, 0.04f});
+            const glm::vec3 crownOut = nrm * 0.5f;
+            prim::appendQuad(g, c - t * hw + crownOut + glm::vec3(0, kWallHeight - 1.3f, 0),
+                             c + t * hw + crownOut + glm::vec3(0, kWallHeight - 1.3f, 0),
+                             c + t * hw + crownOut + glm::vec3(0, kWallHeight, 0),
+                             c - t * hw + crownOut + glm::vec3(0, kWallHeight, 0), nrm, glm::vec4(t, 1.0f),
+                             {1.0f, 0.1f});
         }
         walls_.upload(g.verts, g.idx);
     }
@@ -268,21 +302,20 @@ void MazeMode::buildMaze() {
     grid_.startAndExit(startIdx, exitRow_, exitCol_);
     const glm::vec3 start = cellToWorld(startIdx, startIdx);
     ctx_.cam.pos = start;
-    ctx_.cam.rot = quatYXZ(0, kPi, 0);  // face south
+    ctx_.cam.rot = quatYXZ(0, kPi, 0);
     nav_ = Nav{};
     nav_.row = nav_.trow = startIdx;
     nav_.col = nav_.tcol = startIdx;
     nav_.facing = 'S';
     nav_.startPos = nav_.endPos = start;
     nav_.phase = Nav::Moving;
-    nav_.progress = 1.0f;  // triggers advanceNav() on the first update
+    nav_.progress = 1.0f;
     built_ = true;
 }
 
 void MazeMode::processSpawns() {
     if (tasks_.empty()) return;
     const glm::vec3 cam = ctx_.cam.pos;
-    // Farthest first so the nearest is at the back (the web version sorted by row instead).
     std::sort(tasks_.begin(), tasks_.end(), [&](const Task& a, const Task& b) {
         const glm::vec3 da = a.worldPos - cam, db = b.worldPos - cam;
         return glm::dot(da, da) > glm::dot(db, db);
@@ -294,7 +327,7 @@ void MazeMode::processSpawns() {
         tasks_.pop_back();
         float pW = kMazeCell * 0.58f;
         float pH = pW / tex->ratio();
-        const float maxH = kMazeCell * 1.2f;  // keep very tall images inside the wall
+        const float maxH = kMazeCell * 1.2f;
         if (pH > maxH) {
             pW *= maxH / pH;
             pH = maxH;
@@ -312,14 +345,18 @@ void MazeMode::processSpawns() {
 }
 
 void MazeMode::rebuildFrames() {
-    // All frames in one mesh: one draw call instead of four meshes per painting.
+    // Two-tier stepped museum molding baked into one static mesh (1 draw call total).
     prim::Geometry g;
     for (const auto& p : paintings_) {
         const glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), p.pos), p.rotY, {0, 1, 0});
-        g.append(prim::box({p.w + 1.1f, p.h + 1.1f, 0.8f}, true), xf);
+        // Outer dark wood surround
+        g.append(prim::box({p.w + 1.4f, p.h + 1.4f, 0.72f}, true), xf);
+        // Slightly raised inner beveled lip
+        g.append(prim::box({p.w + 0.65f, p.h + 0.65f, 0.86f}, true), xf);
     }
     frames_.upload(g.verts, g.idx, GL_TRIANGLES, true);
     framesDirty_ = false;
+    invalidateShadowCache();
 }
 
 // ----------------------------------------------------------------------------- navigation
@@ -341,7 +378,7 @@ void MazeMode::advanceNav() {
     }
     const Turns t = turnMap(nav_.facing);
     char options[4] = {t.straight, t.right, t.left, t.back};
-    std::shuffle(options, options + 3, rng_);  // back stays last: only used at dead ends
+    std::shuffle(options, options + 3, rng_);
     char chosen = 0;
     for (char d : options) {
         int dr, dc;
@@ -383,14 +420,40 @@ void MazeMode::updateNav(float dt) {
     const ModeSettings& m = ctx_.cfg.cur();
     const float walk = static_cast<float>(m.mazeWalkingSpeed);
     const bool modern = m.navStyle == "modern";
-    const float stepDur = 1.2f / std::max(0.1f, walk);
-    const float turnDur = modern ? stepDur * 0.8f : 0.25f;
+    const bool curator = m.navStyle == "curator";
+
+    // Curator style: slow gently when passing closely beside a visible painting, and glance toward it.
+    float curatorSlow = 1.0f;
+    float targetYaw = 0.0f, targetPitch = 0.0f;
+    if (curator) {
+        const glm::vec3 baseFwd = quatYXZ(0, faceRotY(nav_.facing), 0) * glm::vec3(0, 0, -1);
+        const glm::vec3 baseRight = quatYXZ(0, faceRotY(nav_.facing), 0) * glm::vec3(1, 0, 0);
+        float bestD = 34.0f;
+        for (const auto& p : paintings_) {
+            const glm::vec3 to = p.pos - ctx_.cam.pos;
+            const float d = glm::length(to);
+            if (d < 4.0f || d > bestD) continue;
+            const glm::vec3 dir = to / d;
+            if (glm::dot(dir, baseFwd) < 0.25f) continue;            // ahead of us
+            if (glm::dot(p.normal, -dir) < 0.25f) continue;          // facing us
+            if (!grid_.lineOfSight(ctx_.cam.pos.x, ctx_.cam.pos.z, p.pos.x + p.normal.x * 0.5f,
+                                   p.pos.z + p.normal.z * 0.5f))
+                continue;
+            bestD = d;
+            targetYaw = std::clamp(-glm::dot(dir, baseRight) * 0.55f, -0.45f, 0.45f);
+            targetPitch = std::clamp(dir.y * 0.35f, -0.15f, 0.2f);
+            curatorSlow = 0.62f + 0.38f * ((d - 4.0f) / 30.0f);
+        }
+    }
+
+    const float stepDur = 1.2f / std::max(0.1f, walk * curatorSlow);
+    const float turnDur = (modern || curator) ? stepDur * 0.85f : 0.25f;
     auto& cam = ctx_.cam;
 
     if (nav_.phase == Nav::Turning) {
         nav_.progress = std::min(nav_.progress + dt / turnDur, 1.0f);
         cam.rot = glm::slerp(nav_.startQ, nav_.endQ, smoothstep01(nav_.progress));
-        if (modern && nav_.progress > 0.3f) cam.translateZ(-walk * dt * 8.0f);
+        if ((modern || curator) && nav_.progress > 0.3f) cam.translateZ(-walk * curatorSlow * dt * 8.0f);
         if (nav_.progress >= 1.0f) startMoving();
     }
     if (nav_.phase == Nav::Moving) {
@@ -399,26 +462,27 @@ void MazeMode::updateNav(float dt) {
         cam.pos = glm::mix(nav_.startPos, nav_.endPos, smoothstep01(nav_.progress));
         if (nav_.progress >= 1.0f) advanceNav();
     }
-    cam.pos.y = kEyeHeight + (m.navStyle == "win95" ? std::sin(nav_.headBob) * 0.35f : 0.0f);
+    const float bobAmp = m.navStyle == "win95" ? 0.35f : (curator ? 0.14f : 0.0f);
+    cam.pos.y = kEyeHeight + std::sin(nav_.headBob) * bobAmp;
 
-    if (modern && nav_.phase == Nav::Moving) {  // absolute mouse-look offset from the base facing
+    if ((modern || curator) && nav_.phase == Nav::Moving) {
+        const float k = std::min(1.0f, dt * 3.0f);
+        nav_.glanceYaw += (targetYaw - nav_.glanceYaw) * k;
+        nav_.glancePitch += (targetPitch - nav_.glancePitch) * k;
         const glm::quat base = quatYXZ(0, faceRotY(nav_.facing), 0);
-        cam.rot = base * axisAngle({0, 1, 0}, -ctx_.mouse.x * 0.4f) * axisAngle({1, 0, 0}, ctx_.mouse.y * 0.2f);
+        const float yaw = -ctx_.mouse.x * 0.4f + (curator ? nav_.glanceYaw : 0.0f);
+        const float pitch = ctx_.mouse.y * 0.2f + (curator ? nav_.glancePitch : 0.0f);
+        cam.rot = base * axisAngle({0, 1, 0}, yaw) * axisAngle({1, 0, 0}, pitch);
     }
 }
 
-// ----------------------------------------------------------------------------- lighting
+// ----------------------------------------------------------------------------- lighting & dust
 glm::vec3 MazeMode::spotPosition(const Painting& p) const {
-    // The frame sticks 0.4 out of the wall, so the light above it throws a shadow down the wall below
-    // the frame. Its length depends on the light's height over the frame's bottom edge, which hardly
-    // changes with the picture, so short (landscape, e.g. video) pictures got a shadow almost half their
-    // height. index.html always used 2 units out from the wall, which gives portrait images a shadow of
-    // about a quarter of their height; the light moves further out just enough to keep that proportion.
-    constexpr float kFrameOut = 0.4f;      // frame depth 0.8, half in the wall
-    constexpr float kFrameBorder = 0.55f;  // frame is 1.1 wider / taller than the picture
+    constexpr float kFrameOut = 0.43f;
+    constexpr float kFrameBorder = 0.7f;
     constexpr float kShadowFraction = 0.25f;
     const float height = static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight);
-    const float above = height + p.h * 0.5f + kFrameBorder;  // light over the frame's bottom edge
+    const float above = height + p.h * 0.5f + kFrameBorder;
     const float out = std::clamp(kFrameOut + kFrameOut * above / (kShadowFraction * p.h), 2.0f, 4.0f);
     return p.pos + p.normal * out + glm::vec3(0, height, 0);
 }
@@ -434,7 +498,7 @@ void MazeMode::updateSpots(float dt) {
         const Painting& p = paintings_[i];
         const float d = glm::distance(cam, p.pos);
         if (d > kLightRadius) continue;
-        const glm::vec3 probe = p.pos + p.normal * 0.5f;  // just inside the open cell in front of it
+        const glm::vec3 probe = p.pos + p.normal * 0.5f;
         if (!grid_.lineOfSight(cam.x, cam.z, probe.x, probe.z)) continue;
         cands.push_back({d, i});
     }
@@ -460,6 +524,11 @@ void MazeMode::updateSpots(float dt) {
             if (sp.painting < 0) {
                 sp.painting = pi;
                 sp.level = 0.0f;
+                if (ctx_.cfg.cur().lightColorMode == "adaptive") {
+                    const glm::vec3 ac = glm::pow(glm::clamp(paintings_[pi].tex->avgColor, glm::vec3(0.05f), glm::vec3(1.0f)),
+                                                  glm::vec3(1.0f / 2.2f));
+                    sp.srgb = glm::mix(hexColor(0xfff5e0), ac, 0.5f);
+                }
                 break;
             }
     }
@@ -471,12 +540,48 @@ void MazeMode::updateSpots(float dt) {
     exitVisible_ = de <= kExitRadius && grid_.lineOfSight(cam.x, cam.z, ep.x, ep.z);
 }
 
+void MazeMode::updateDust(float dt) {
+    if (!ctx_.cfg.globals.pi.dustMotes) {
+        if (dust_.count() > 0) dust_.clear();
+        return;
+    }
+    dust_.setCapacity(caps::kDesktop ? 260 : 90);
+    dust_.update(dt);
+    dustAcc_ += (caps::kDesktop ? 24.0f : 10.0f) * dt;
+    while (dustAcc_ >= 1.0f) {
+        dustAcc_ -= 1.0f;
+        // Spawn dust motes inside the pools of active spotlight cones so they shimmer in the beams.
+        int active[caps::kMaxSpots];
+        int na = 0;
+        for (int i = 0; i < static_cast<int>(spots_.size()); ++i)
+            if (spots_[i].painting >= 0 && spots_[i].level > 0.2f) active[na++] = i;
+        if (na == 0) break;
+        const Spot& sp = spots_[active[static_cast<int>(frand() * na) % na]];
+        const Painting& p = paintings_[sp.painting];
+        if (auto* q = dust_.spawn()) {
+            const glm::vec3 top = spotPosition(p);
+            const float t = 0.15f + frand() * 0.8f;
+            q->pos = glm::mix(top, p.pos, t) +
+                     glm::vec3((frand() - 0.5f) * 6.0f, (frand() - 0.5f) * 4.0f, (frand() - 0.5f) * 6.0f);
+            q->vel = glm::vec3((frand() - 0.5f) * 0.6f, 0.25f + frand() * 0.55f, (frand() - 0.5f) * 0.6f);
+            q->life = q->maxLife = 3.5f + frand() * 3.0f;
+            q->size0 = 0.22f + frand() * 0.16f;
+            q->size1 = 0.06f;
+            q->c0 = glm::vec4(sp.srgb, 0.32f);
+            q->c1 = glm::vec4(sp.srgb, 0.0f);
+            q->sprite = fx::Sprite::Dot;
+            q->blend = fx::Blend::Add;
+        }
+    }
+}
+
 void MazeMode::ensureShadowTarget(int size, int layers) {
     if (shadowTex_ && shadowSize_ == size && shadowLayers_ >= layers) return;
     if (shadowFbo_) glDeleteFramebuffers(1, &shadowFbo_);
     if (shadowTex_) glDeleteTextures(1, &shadowTex_);
     shadowSize_ = size;
     shadowLayers_ = layers;
+    invalidateShadowCache();
     glGenTextures(1, &shadowTex_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, shadowTex_);
     glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT24, size, size, layers);
@@ -537,7 +642,7 @@ void MazeMode::update(float dt, float time) {
         fade_ += dt / kFadeTime;
         if (fade_ >= 1.0f) {
             fade_ = 1.0f;
-            buildMaze();  // generation + mesh build take a few ms, hidden behind the black frame
+            buildMaze();
             regen_ = Regen::FadingIn;
         }
     } else if (regen_ == Regen::FadingIn) {
@@ -550,6 +655,7 @@ void MazeMode::update(float dt, float time) {
     if (regen_ == Regen::None && nav_.phase != Nav::Idle) updateNav(dt);
 
     updateSpots(dt);
+    updateDust(dt);
     exitSpinY_ += dt;
     exitSpinZ_ += dt * 0.5f;
 }
@@ -560,30 +666,37 @@ void MazeMode::render() {
     const auto& pi = ctx_.cfg.globals.pi;
     const Camera& cam = ctx_.cam;
     const float fog = static_cast<float>(m.fogDensity);
-    const float intensity = static_cast<float>(m.lightIntensity);
+    const float audioGain = 1.0f + ctx_.audioEnergy * static_cast<float>(pi.audioSensitivity) * 0.55f;
+    const float intensity = static_cast<float>(m.lightIntensity) * audioGain;
     const float angle = static_cast<float>(m.mazeSpotlightAngle);
+    const float spotH = static_cast<float>(m.mazeSpotlightHeight);
 
-    // Gather active spotlights.
+    // Gather active spotlights along with their owning spot slot and painting index.
     constexpr int N = caps::kShaderSpots;
-    glm::vec3 sPos[N], sDir[N], sCol[N];
+    glm::vec3 sPos[N], sDir[N], sCol[N], sLinearBase[N];
     float sCos[N], sPen[N], sRange[N], sDist[N];
+    int sPainting[N], sSlot[N];
     int nSpots = 0;
     const int maxSpots = std::min<int>(spots_.size(), std::max(1, ctx_.maxLightsPerDraw));
-    for (const auto& sp : spots_) {
+    for (int si = 0; si < static_cast<int>(spots_.size()); ++si) {
+        const auto& sp = spots_[si];
         if (sp.painting < 0 || nSpots >= maxSpots) continue;
         const Painting& p = paintings_[sp.painting];
         sPos[nSpots] = spotPosition(p);
         sDir[nSpots] = glm::normalize(p.pos - sPos[nSpots]);
-        sCol[nSpots] = srgbToLinear(sp.srgb) * intensity * sp.level;
+        sLinearBase[nSpots] = srgbToLinear(sp.srgb);
+        sCol[nSpots] = sLinearBase[nSpots] * intensity * sp.level;
         sCos[nSpots] = std::cos(angle);
         sPen[nSpots] = std::cos(angle * (1.0f - kSpotPenumbra));
         sRange[nSpots] = kSpotRange;
         sDist[nSpots] = glm::distance(cam.pos, p.pos);
+        sPainting[nSpots] = sp.painting;
+        sSlot[nSpots] = si;
         ++nSpots;
     }
 
-    // Shadows: "nearest" gives the closest active spot a map; "all" (desktop) gives every one.
-    // Rendered once per frame even when render() runs twice (3D SBS).
+    // Static shadow map caching: walls, frames, and spotlight positions never move, so each shadow
+    // layer is rendered ONCE when its painting is assigned and reused across frames (~0 ms steady-state).
     if (shadowFrame_ != ctx_.frameIndex) {
         shadowFrame_ = ctx_.frameIndex;
         for (int i = 0; i < N; ++i) spotShadow_[i] = -1;
@@ -593,31 +706,48 @@ void MazeMode::render() {
         if (wanted > 0) {
             int res = 256;
             while (res < m.mazeShadowRes && res < caps::kMaxShadowRes) res *= 2;
-            ensureShadowTarget(res, pi.mazeShadows == "all" ? caps::kMaxSpots : 1);
-            int order[N];
-            for (int i = 0; i < nSpots && i < N; ++i) {  // insertion sort by distance (<= 6 entries)
-                int j = i;
-                while (j > 0 && sDist[order[j - 1]] > sDist[i]) {
-                    order[j] = order[j - 1];
-                    --j;
-                }
-                order[j] = i;
+            const int layers = pi.mazeShadows == "all" ? caps::kMaxSpots : 1;
+            ensureShadowTarget(res, layers);
+            if (cachedMazeGen_ != mazeGen_ || std::abs(cachedSpotAngle_ - angle) > 1e-4f ||
+                std::abs(cachedSpotHeight_ - spotH) > 1e-4f || cachedShadowRes_ != res) {
+                invalidateShadowCache();
+                cachedMazeGen_ = mazeGen_;
+                cachedSpotAngle_ = angle;
+                cachedSpotHeight_ = spotH;
+                cachedShadowRes_ = res;
             }
-            for (int k = 0; k < wanted; ++k) {
-                const int i = order[k];
-                // The spot always points partly sideways (it sits 2 units off the wall), so its XZ
-                // direction is a safe "up" vector for the light's view matrix.
-                const glm::vec3 d = sDir[i];
-                shadowMats_[i] = renderShadow(k, sPos[i], sPos[i] + d, glm::normalize(glm::vec3(d.x, 0.0f, d.z)));
-                spotShadow_[i] = k;
+            if (pi.mazeShadows == "all") {
+                for (int i = 0; i < nSpots; ++i) {
+                    const int layer = sSlot[i];  // stable layer per spotlight slot preserves cache hits!
+                    if (cachedLayerPainting_[layer] != sPainting[i]) {
+                        const glm::vec3 d = sDir[i];
+                        cachedLayerMat_[layer] =
+                            renderShadow(layer, sPos[i], sPos[i] + d, glm::normalize(glm::vec3(d.x, 0.0f, d.z)));
+                        cachedLayerPainting_[layer] = sPainting[i];
+                    }
+                    shadowMats_[i] = cachedLayerMat_[layer];
+                    spotShadow_[i] = layer;
+                }
+            } else {
+                // "nearest": single layer 0, cached until the nearest painting changes.
+                int best = 0;
+                for (int i = 1; i < nSpots; ++i)
+                    if (sDist[i] < sDist[best]) best = i;
+                if (cachedLayerPainting_[0] != sPainting[best]) {
+                    const glm::vec3 d = sDir[best];
+                    cachedLayerMat_[0] =
+                        renderShadow(0, sPos[best], sPos[best] + d, glm::normalize(glm::vec3(d.x, 0.0f, d.z)));
+                    cachedLayerPainting_[0] = sPainting[best];
+                }
+                shadowMats_[best] = cachedLayerMat_[0];
+                spotShadow_[best] = 0;
             }
         }
     }
     bool anyShadow = false;
     for (int i = 0; i < nSpots; ++i) anyShadow |= spotShadow_[i] >= 0;
 
-    // Depth pre-pass over the opaque maze geometry, so the lighting below runs once per pixel
-    // instead of for every wall layer behind the nearest one.
+    // Depth pre-pass over the opaque maze geometry.
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     glDisable(GL_BLEND);
@@ -635,16 +765,25 @@ void MazeMode::render() {
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         ctx_.gfx.drawCalls += 4;
     }
-    glDepthMask(GL_FALSE);  // depth for these surfaces is final
+    glDepthMask(GL_FALSE);
+
+    const glm::vec3 ambBase(static_cast<float>(m.ambientIntensity));
+    const glm::vec3 ambient = pi.adaptivePalette
+                                  ? glm::mix(ambBase, ambBase * (ctx_.accentColor * 1.4f + 0.35f),
+                                             static_cast<float>(pi.adaptiveStrength))
+                                  : ambBase;
 
     auto& sh = ctx_.gfx.maze;
     sh.use();
     sh.set("uView", cam.view());
     sh.set("uProj", cam.proj());
     sh.set("uCamPos", cam.pos);
-    sh.set("uAmbient", glm::vec3(static_cast<float>(m.ambientIntensity)));
+    sh.set("uAmbient", ambient);
+    sh.set("uFogColor", ctx_.gfx.fogColor);
     sh.set("uFogDensity", fog);
     sh.set("uOpacity", 1.0f);
+    sh.set("uHdrOut", ctx_.gfx.hdrOut ? 1 : 0);
+    sh.set("uSoftShadows", pi.softShadows ? 1 : 0);
     sh.set("uNumSpots", nSpots);
     if (nSpots > 0) {
         sh.setArray("uSpotPos", sPos, nSpots);
@@ -658,7 +797,7 @@ void MazeMode::render() {
     sh.setArray("uShadowMats", shadowMats_, N);
     sh.set("uHasPoint", exitVisible_ ? 1 : 0);
     sh.set("uPointPos", exitPosition());
-    sh.set("uPointColor", glm::vec3(0, 1, 1) * kExitIntensity);
+    sh.set("uPointColor", glm::vec3(0, 1, 1) * kExitIntensity * audioGain);
     sh.set("uPointRange", kExitRange);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D_ARRAY, anyShadow ? shadowTex_ : ctx_.gfx.dummyShadow);
@@ -672,13 +811,17 @@ void MazeMode::render() {
         glBindTexture(GL_TEXTURE_2D, mat.normal ? mat.normal : ctx_.gfx.flatNormal);
         glActiveTexture(GL_TEXTURE3);
         glBindTexture(GL_TEXTURE_2D, mat.rough ? mat.rough : ctx_.gfx.white);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, mat.ao ? mat.ao : ctx_.gfx.white);
         sh.set("uUseNormal", useNormals && mat.normal ? 1 : 0);
         sh.set("uUseRough", useRough && mat.rough ? 1 : 0);
+        sh.set("uUseAo", mat.ao ? 1 : 0);
     };
 
     sh.set("uModel", glm::mat4(1.0f));
     sh.set("uTint", glm::vec3(1.0f));
-    sh.set("uSpecular", 0.1f);
+    sh.set("uSpecular", 0.14f);
+    sh.set("uMetallic", 0.0f);
 
     const float tiling = static_cast<float>(m.mazeTextureTiling);
     bindSurface(mats_[kWall]);
@@ -693,61 +836,108 @@ void MazeMode::render() {
     bindSurface(mats_[kCeiling]);
     ceiling_.draw();
 
-    // Frames: dark matte (0x1a110a), untextured.
+    // Molded frames: dark satin walnut/bronze sheen.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, ctx_.gfx.white);
     sh.set("uUseNormal", 0);
     sh.set("uUseRough", 0);
+    sh.set("uUseAo", 0);
     sh.set("uWorldUv", 0);
     sh.set("uUvScale", glm::vec2(1.0f));
-    sh.set("uTint", srgbToLinear(hexColor(0x1a110a)));
-    sh.set("uSpecular", 0.05f);
+    sh.set("uTint", srgbToLinear(hexColor(0x21150c)));
+    sh.set("uSpecular", 0.34f);
+    sh.set("uMetallic", 0.22f);
     frames_.draw();
     ctx_.gfx.drawCalls += 4;
     glDepthMask(GL_TRUE);
 
-    // Paintings: one draw each, skipped beyond the fog.
+    // Paintings: frustum + backface culled, subtle satin gallery canvas sheen.
     sh.set("uTint", glm::vec3(1.0f));
-    sh.set("uSpecular", 0.0f);
+    sh.set("uSpecular", 0.08f);
+    sh.set("uMetallic", 0.0f);
     const float far = cam.farZ;
+    const glm::vec3 fwd = cam.forward();
+    float bestFrontD = 1e30f;
+    const GpuTexture* frontTex = nullptr;
+    const int liveSlots = ctx_.living ? ctx_.living->activeClipCount() : 0;
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
             glEnable(GL_BLEND);
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);
         }
-        for (const auto& p : paintings_) {
+        for (size_t idx = 0; idx < paintings_.size(); ++idx) {
+            const auto& p = paintings_[idx];
             if (p.tex->hasAlpha != (pass == 1)) continue;
-            if (glm::distance(cam.pos, p.pos) > far) continue;
+            const glm::vec3 to = p.pos - cam.pos;
+            const float d = glm::length(to);
+            if (d > far) continue;
+            // Backface & behind-camera cull (paintings only face into their open corridor).
+            if (glm::dot(p.normal, -to) < -1.0f) continue;
+            if (d > kMazeCell * 0.8f && glm::dot(to, fwd) < -kMazeCell * 0.6f) continue;
+            if (d < bestFrontD && glm::dot(to, fwd) > 0.0f) {
+                bestFrontD = d;
+                frontTex = p.tex.get();
+            }
+            if (d < 85.0f) {
+                ctx_.sampleAccentSum += p.tex->avgColor;
+                ++ctx_.sampleAccentCount;
+            }
             glm::mat4 model = glm::rotate(glm::translate(glm::mat4(1.0f), p.pos), p.rotY, {0, 1, 0});
-            model = glm::scale(glm::translate(model, {0, 0, 0.41f}), {p.w, p.h, 1.0f});
+            model = glm::scale(glm::translate(model, {0, 0, 0.44f}), {p.w, p.h, 1.0f});
             sh.set("uModel", model);
-            glBindTexture(GL_TEXTURE_2D, p.tex->id);
+            GLuint texId = p.tex->id;
+            if (liveSlots > 0 && pass == 0 && d < 95.0f && (idx % 5 == 0)) {
+                const GLuint lt = ctx_.living->textureForSlot((idx / 5) % static_cast<size_t>(liveSlots));
+                if (lt) texId = lt;
+            }
+            glBindTexture(GL_TEXTURE_2D, texId);
             ctx_.gfx.quad.draw();
             ++ctx_.gfx.drawCalls;
         }
     }
+    if (frontTex) {
+        ctx_.frontKey = frontTex->key;
+        ctx_.frontLabel = frontTex->label.empty() ? frontTex->key : frontTex->label;
+    }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    // Spotlight housings and lenses (only for lights in use).
+    // Spotlight housings and glowing lenses.
     glDisable(GL_CULL_FACE);
     const glm::mat4 cylToZ = glm::rotate(glm::mat4(1.0f), kPi / 2, {1, 0, 0});
     for (int i = 0; i < nSpots; ++i) {
         const glm::mat4 basis = lookAtBasis(sPos[i], sPos[i] + sDir[i]);
-        ctx_.gfx.drawUnlit(ctx_.gfx.housing, basis * cylToZ, cam, glm::vec4(hexColor(0x222222), 1.0f), fog);
+        ctx_.gfx.drawUnlit(ctx_.gfx.housing, basis * cylToZ, cam, glm::vec4(hexColor(0x222222), 1.0f), fog, 1.0f);
         const glm::vec3 lensCol = glm::min(sCol[i] / std::max(intensity, 1.0f), glm::vec3(1.0f));
         ctx_.gfx.drawUnlit(ctx_.gfx.lens, glm::translate(basis, {0, 0, 1.0f}) * cylToZ, cam,
-                           glm::vec4(glm::pow(lensCol, glm::vec3(1.0f / 2.2f)), 1.0f), fog);
+                           glm::vec4(glm::pow(lensCol, glm::vec3(1.0f / 2.2f)), 1.0f), fog, 3.2f);
     }
 
-    // Exit crystal.
+    // Translucent volumetric spotlight shafts + drifting dust motes.
+    if (pi.volumetricLights && nSpots > 0) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        glDepthMask(GL_FALSE);
+        for (int i = 0; i < nSpots; ++i) {
+            const float beamLen = std::min(kSpotRange * 0.55f, static_cast<float>(m.mazeSpotlightHeight) * 2.4f + 8.0f);
+            ctx_.gfx.drawVolumetricCone(sPos[i] + sDir[i] * 0.8f, sDir[i], angle * 0.82f, beamLen, sLinearBase[i],
+                                        0.045f * spots_[sSlot[i]].level * audioGain, time_, cam, fog);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+    if (pi.dustMotes && dust_.count() > 0) {
+        dust_.draw(ctx_.gfx.particle, cam.view(), cam.proj(), fog, ctx_.gfx.fogColor, ctx_.gfx.hdrOut);
+    }
+
+    // Exit crystal (bright HDR cyan beacon).
     if (exitVisible_) {
         const glm::vec3 ep = exitPosition();
         glm::mat4 model = glm::translate(glm::mat4(1.0f), {ep.x, kEyeHeight + std::sin(time_ * 2.0f) * 1.5f, ep.z});
         model *= glm::mat4_cast(quatXYZ(0, exitSpinY_, exitSpinZ_));
-        ctx_.gfx.drawUnlit(ctx_.gfx.octaWire, model, cam, glm::vec4(0.3f, 1.0f, 1.0f, 1.0f), fog);
-        ctx_.gfx.drawUnlit(ctx_.gfx.octa, model, cam, glm::vec4(1.0f), fog);
+        ctx_.gfx.drawUnlit(ctx_.gfx.octaWire, model, cam, glm::vec4(0.3f, 1.0f, 1.0f, 1.0f), fog, 3.5f);
+        ctx_.gfx.drawUnlit(ctx_.gfx.octa, model, cam, glm::vec4(1.0f), fog, 2.8f);
     }
 }
 
@@ -770,7 +960,7 @@ void MazeMode::renderOverlay() {
         gfx.drawRect2D(x0 + exitCol_ * cell, y0 + exitRow_ * cell, cell, cell, {0, 1, 1, 0.8f}, W, H);
 
         const glm::vec3 fwd = ctx_.cam.forward();
-        const float theta = std::atan2(fwd.x, -fwd.z);  // 0 = north (up on the map), clockwise positive
+        const float theta = std::atan2(fwd.x, -fwd.z);
         const float mx = x0 + (ctx_.cam.pos.x / kMazeCell + 0.5f) * cell;
         const float my = y0 + (ctx_.cam.pos.z / kMazeCell + 0.5f) * cell;
         glm::mat4 a = glm::translate(glm::mat4(1.0f), {mx, my, 0});
@@ -778,7 +968,7 @@ void MazeMode::renderOverlay() {
         a = glm::scale(a, {cell, cell, 1});
         gfx.drawMesh2D(arrow_, a, {1.0f, 0x44 / 255.0f, 0x44 / 255.0f, 1.0f}, W, H);
     }
-    if (fade_ > 0.0f && ctx_.cfg.globals.pi.regenTransition != "flip")
+    if (fade_ > 0.0f && ctx_.cfg.globals.pi.regenTransition == "fade")
         gfx.drawRect2D(0, 0, static_cast<float>(W), static_cast<float>(H), {0, 0, 0, fade_}, W, H);
 }
 

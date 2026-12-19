@@ -29,14 +29,21 @@ fx::PathParams pathParams(const ModeSettings& s, const FxSettings& fx) {
 void MovingLights::setup(const ModeSettings& s) {
     lights_.clear();
     pending_ = std::clamp(s.lightCount, 0, caps::kMaxLightCount);
-    randomColor_ = s.lightColorMode == "random";
+    colorMode_ = s.lightColorMode;
 }
 
 void MovingLights::spawn(int i, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene, bool initial) {
     const fx::PathParams p = pathParams(s, fx);
     fx::spawnLight(lights_, i, fx::choosePath(p), scene, p, initial);
     Light& l = lights_[i];
-    l.srgb = randomColor_ ? hslToRgb(frand(), 1.0f, 0.5f) : glm::vec3(1.0f);
+    if (colorMode_ == "random") {
+        l.srgb = hslToRgb(frand(), 1.0f, 0.5f);
+    } else if (colorMode_ == "adaptive") {
+        const glm::vec3 jitter(0.82f + 0.36f * frand(), 0.82f + 0.36f * frand(), 0.82f + 0.36f * frand());
+        l.srgb = glm::clamp(glm::mix(glm::vec3(1.0f), accentSrgb_, 0.72f) * jitter, glm::vec3(0.25f), glm::vec3(1.0f));
+    } else {
+        l.srgb = glm::vec3(1.0f);
+    }
     pickModel(l, fx);
     effects_.assign(l, fx);
     l.linear = srgbToLinear(l.srgb);
@@ -46,7 +53,9 @@ void MovingLights::spawn(int i, const ModeSettings& s, const FxSettings& fx, con
     if (initial || l.path == fx::Path::Classic || l.path == fx::Path::Varied) l.age = kFadeIn;
 }
 
-void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene) {
+void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene,
+                          const glm::vec3& accentLinear, bool dustMotes, float audioBeat) {
+    accentSrgb_ = glm::pow(glm::clamp(accentLinear, glm::vec3(0.02f), glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
     if (pending_ > 0) {
         lights_.assign(pending_, Light{});
         for (int i = 0; i < pending_; ++i) spawn(i, s, fx, scene, true);
@@ -77,6 +86,40 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
             }
     }
     effects_.update(dt, lights_, scene, fx);
+
+    // Optional atmospheric floating dust motes catching light around the camera volume.
+    if (dustMotes && (!fx.enabled || fx.maxParticles > 0)) {
+        if (effects_.particles().capacity() == 0) effects_.particles().setCapacity(caps::kDesktop ? 512 : 160);
+        dustAcc_ += (caps::kDesktop ? 28.0f : 12.0f) * dt;
+        while (dustAcc_ >= 1.0f) {
+            dustAcc_ -= 1.0f;
+            if (auto* q = effects_.particles().spawn()) {
+                const float r = std::max(40.0f, scene.bounds.radius);
+                const float ang = frand() * 2.0f * kPi;
+                const float rad = std::sqrt(frand()) * r * 0.95f;
+                q->pos = glm::vec3(scene.bounds.center.x + std::cos(ang) * rad,
+                                   scene.bounds.center.y + std::sin(ang) * rad,
+                                   scene.camPos.z - 25.0f - frand() * 320.0f);
+                q->vel = glm::vec3((frand() - 0.5f) * 3.0f, 1.0f + frand() * 2.0f, (frand() - 0.5f) * 4.0f);
+                q->life = q->maxLife = 4.5f + frand() * 3.5f;
+                q->size0 = 0.55f + frand() * 0.45f;
+                q->size1 = 0.15f;
+                const glm::vec3 tint = glm::mix(glm::vec3(0.95f, 0.92f, 0.85f), accentSrgb_, 0.35f);
+                q->c0 = glm::vec4(tint, 0.24f);
+                q->c1 = glm::vec4(tint, 0.0f);
+                q->sprite = fx::Sprite::Dot;
+                q->blend = fx::Blend::Add;
+            }
+        }
+    }
+    // Optional audio beat burst: subtle sparkle pulse on a random light.
+    beatCooldown_ = std::max(0.0f, beatCooldown_ - dt);
+    if (audioBeat > 0.55f && beatCooldown_ <= 0.0f && !lights_.empty()) {
+        beatCooldown_ = 0.28f;
+        const Light& l = lights_[static_cast<size_t>(frand() * lights_.size()) % lights_.size()];
+        effects_.burst(l.pos, l.srgb, caps::kDesktop ? 16 : 6, 36.0f, 0.65f);
+    }
+
     impactTokens_ = std::min(1.0f, impactTokens_ + dt * static_cast<float>(fx.impactsPerMinute) / 60.0f);
 
     shade_.clear();
@@ -101,6 +144,24 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
         const float t = f.life / f.maxLife;  // bright at once, then fades
         shade_.push_back({f.pos, f.linear * (f.power * t), 4.0f});
     }
+}
+
+void MovingLights::uploadUbo(float intensity, uint64_t frameIndex, int maxEval) const {
+    if (uboFrame_ == frameIndex && std::abs(uboIntensity_ - intensity) < 1e-3f) return;
+    uboFrame_ = frameIndex;
+    uboIntensity_ = intensity;
+    gl::LightUboData d{};
+    const int n = std::min<int>(static_cast<int>(shade_.size()), gl::kMaxUboLights);
+    for (int i = 0; i < n; ++i) {
+        const auto& l = shade_[i];
+        const float range = l.cosOuter > -1.5f ? kSpotRange : kRange;
+        d.posRange[i] = glm::vec4(l.pos, range);
+        d.colorPow[i] = glm::vec4(l.color * intensity, l.priority);
+        d.dirCos[i] = glm::vec4(l.dir, l.cosOuter);
+        d.penShadow[i] = glm::vec4(l.cosPen, static_cast<float>(l.shadow), 0.0f, 0.0f);
+    }
+    d.counts = glm::ivec4(n, maxEval, 0, 0);
+    ubo_.upload(d);
 }
 
 void MovingLights::pickModel(Light& l, const FxSettings& fx) {
@@ -212,6 +273,9 @@ void MovingLights::draw(ModeContext& ctx) const {
     const Camera& cam = ctx.cam;
     const ModeSettings& s = ctx.cfg.cur();
     const float fogDensity = static_cast<float>(s.fogDensity);
+    const float audioGain = 1.0f + ctx.audioEnergy * static_cast<float>(ctx.cfg.globals.pi.audioSensitivity) * 0.8f;
+    uploadUbo(static_cast<float>(s.lightIntensity) * audioGain, ctx.frameIndex);
+
     bool anyModel = false;
     for (const auto& l : lights_) anyModel |= l.model >= 0;
     if (anyModel) {
@@ -225,35 +289,17 @@ void MovingLights::draw(ModeContext& ctx) const {
         sh.use();
         sh.set("uView", cam.view());
         sh.set("uProj", cam.proj());
+        sh.set("uCamPos", cam.pos);
         sh.set("uAmbient", glm::vec3(static_cast<float>(s.ambientIntensity)));
+        sh.set("uFogColor", gfx.fogColor);
         sh.set("uFogDensity", fogDensity);
+        sh.set("uHdrOut", gfx.hdrOut ? 1 : 0);
         glDisable(GL_CULL_FACE);
-        const float intensity = static_cast<float>(s.lightIntensity);
-        const int maxLights = std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw);
         for (size_t li = 0; li < lights_.size(); ++li) {
             const Light& l = lights_[li];
             if (l.model < 0 || l.power <= 0.01f) continue;
-            const glm::mat4 m = modelMatrix(l);
-            // Other lights shine on the model (its own light sits inside it).
-            int idx[caps::kMaxLightsPerDraw + 1];
-            const int found = nearest(l.pos, std::min(maxLights + 1, caps::kMaxLightsPerDraw), idx);
-            glm::vec3 pos[caps::kShaderLights], col[caps::kShaderLights];
-            float range[caps::kShaderLights];
-            int n = 0;
-            for (int k = 0; k < found && n < maxLights; ++k) {
-                if (idx[k] == static_cast<int>(li)) continue;
-                pos[n] = shade_[idx[k]].pos;
-                col[n] = shade_[idx[k]].color * intensity;
-                range[n] = kRange;
-                ++n;
-            }
-            sh.set("uNumLights", n);
-            if (n > 0) {
-                sh.setArray("uLightPos", pos, n);
-                sh.setArray("uLightColor", col, n);
-                sh.setArray("uLightRange", range, n);
-            }
-            sh.set("uModel", m);
+            sh.set("uSelfIndex", static_cast<int>(li));
+            sh.set("uModel", modelMatrix(l));
             sh.set("uGlowColor", l.srgb);
             sh.set("uGlow", l.power);
             meshes_[l.model].draw();
@@ -264,9 +310,26 @@ void MovingLights::draw(ModeContext& ctx) const {
         if (l.power <= 0.01f || l.model >= 0) continue;
         glm::mat4 m = glm::translate(glm::mat4(1.0f), l.pos);
         if (l.power < 1.0f) m = glm::scale(m, glm::vec3(l.power));
-        gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity);
+        gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity, 2.8f);
     }
-    const_cast<fx::Effects&>(effects_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity);
+
+    // Translucent volumetric cones for FX spotlights (flashlight, desk lamp, lighthouse).
+    if (hasSpots_ && ctx.cfg.globals.pi.volumetricLights) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+        for (size_t i = 0; i < lights_.size() && i < shade_.size(); ++i) {
+            const auto& sl = shade_[i];
+            if (sl.cosOuter <= -1.5f || lights_[i].power <= 0.05f) continue;
+            gfx.drawVolumetricCone(sl.pos, sl.dir, sl.angle, 190.0f, sl.color / kSpotBoost,
+                                   0.075f * lights_[i].power * audioGain, ctx.time, cam, fogDensity);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+
+    const_cast<fx::Effects&>(effects_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity, gfx.fogColor, gfx.hdrOut);
 }
 
 int MovingLights::nearest(const glm::vec3& p, int maxN, int* out) const {

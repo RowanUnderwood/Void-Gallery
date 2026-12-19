@@ -18,6 +18,7 @@
 
 namespace it {
 
+class LivingFrames;
 
 // Everything a mode needs from the app. Owned by App; modes keep a reference.
 struct ModeContext {
@@ -28,12 +29,21 @@ struct ModeContext {
     Renderer& gfx;
     Camera& cam;
     MovingLights& lights;
-    glm::vec2 mouse{0.0f};      // NDC, like index.html's `mouse`
+    LivingFrames* living = nullptr;  // optional animated video clips (desktop + IT_VIDEO)
+    glm::vec2 mouse{0.0f};      // NDC
     int screenW = 1920;
     int screenH = 1080;
     int maxLightsPerDraw = 4;   // after auto-quality
     bool normalMaps = true;     // after auto-quality
     uint64_t frameIndex = 0;    // increments once per frame (render() may run twice in 3D SBS)
+    float time = 0.0f;          // elapsed seconds (paused when user pauses)
+    glm::vec3 accentColor{0.6f, 0.7f, 0.9f};  // smoothed linear image-driven accent colour
+    float audioEnergy = 0.0f;   // 0..1 smoothed bass/energy when audioReactive is on
+    float audioBeat = 0.0f;     // transient beat impulse 0..1
+    std::string frontLabel{};   // front-most visible card/painting label (for Now Playing / Favorite)
+    std::string frontKey{};     // front-most visible card/painting key
+    glm::vec3 sampleAccentSum{0.0f};  // accumulated by modes per frame for AdaptivePalette
+    int sampleAccentCount = 0;
 };
 
 class Mode {
@@ -55,6 +65,8 @@ public:
     virtual bool usesMovingLights() const { return true; }
     // Horizontal squeeze of the whole frame, 1 = none (maze "flip" regeneration transition).
     virtual float frameSquish() const { return 1.0f; }
+    // Warp intensity 0..1 for portal/warp regeneration transitions.
+    virtual float frameWarp() const { return 0.0f; }
 
     // Light FX: the volume the moving lights fly through (default: the floating / tunnel cylinder).
     virtual fx::Bounds fxBounds() const {
@@ -74,7 +86,8 @@ protected:
         sc.bounds = fxBounds();
         sc.targets = &fxTargets_;
         sc.camPos = ctx_.cam.pos;
-        ctx_.lights.update(dt, s(), ctx_.cfg.globals.fx, sc);
+        ctx_.lights.update(dt, s(), ctx_.cfg.globals.fx, sc, ctx_.accentColor, ctx_.cfg.globals.pi.dustMotes,
+                           ctx_.audioBeat);
         // Rare picture hits: knock the picture spinning out of the scene, or burn it up.
         const auto& fx = ctx_.cfg.globals.fx;
         auto hits = ctx_.lights.effects().takeHits();

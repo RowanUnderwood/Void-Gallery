@@ -35,4 +35,10 @@ bool grabRandomFrames(const std::string& path, const VideoGrabOptions& opts, std
                       int count, std::vector<DecodedImage>& out, std::vector<double>& times, VideoMeta& meta,
                       std::string& err);
 
+// Grabs a short sequential burst (~2 s, up to `maxFrames` frames at ~targetFps) from a random point
+// in `path`, for "Living Frames" animated video stills.
+bool grabVideoClip(const std::string& path, const VideoGrabOptions& opts, std::mt19937& rng, int maxEdge,
+                   int maxFrames, float targetFps, std::vector<DecodedImage>& out, double& startTime,
+                   std::string& err);
+
 }  // namespace it

@@ -50,6 +50,8 @@ private:
     std::vector<Task> tasks_;
     glm::vec2 target_{0.0f};
     int targetC_ = 0, targetR_ = 0;
+    float time_ = 0.0f;
+    float roll_ = 0.0f;
     CardBatch batch_;
     fx::DebrisField debris_;
 };

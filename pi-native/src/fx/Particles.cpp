@@ -143,7 +143,8 @@ void ParticleSystem::ensureGl() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity) {
+void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
+                          const glm::vec3& fogColor, bool hdrOut) {
     if (ps_.empty() && transient_.empty()) return;
     ensureGl();
     alpha_.clear();
@@ -183,6 +184,8 @@ void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4
     sh.set("uView", view);
     sh.set("uProj", proj);
     sh.set("uFogDensity", fogDensity);
+    sh.set("uFogColor", fogColor);
+    sh.set("uHdrOut", hdrOut ? 1 : 0);
     sh.set("uSprites", static_cast<float>(kSprites));
     sh.set("uTex", 0);
     glActiveTexture(GL_TEXTURE0);

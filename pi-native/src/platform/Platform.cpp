@@ -143,7 +143,39 @@ bool acquireSingleInstance() { return true; }
 void showError(const std::string& title, const std::string& message) {
     std::fprintf(stderr, "%s: %s\n", title.c_str(), message.c_str());
 }
-std::string pickFolder(void*, const std::string&, const std::string&) { return {}; }
+
+namespace {
+std::string shellQuote(const std::string& s) {
+    std::string o = "'";
+    for (char c : s) {
+        if (c == '\'') o += "'\\''";
+        else o += c;
+    }
+    o += "'";
+    return o;
+}
+std::string runPicker(const std::string& cmd) {
+    FILE* p = popen(cmd.c_str(), "r");
+    if (!p) return {};
+    std::string out;
+    char buf[512];
+    while (std::fgets(buf, sizeof(buf), p)) out += buf;
+    const int rc = pclose(p);
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return rc == 0 ? out : std::string();
+}
+}  // namespace
+
+std::string pickFolder(void*, const std::string& title, const std::string& startDir) {
+    std::string dir = startDir.empty() ? envOr("HOME", "/") : startDir;
+    if (!dir.empty() && dir.back() != '/') dir += '/';
+    // Prefer zenity (GNOME/GTK), fall back to kdialog (KDE).
+    std::string res = runPicker("command -v zenity >/dev/null 2>&1 && zenity --file-selection --directory --title=" +
+                                shellQuote(title) + " --filename=" + shellQuote(dir) + " 2>/dev/null");
+    if (!res.empty()) return res;
+    return runPicker("command -v kdialog >/dev/null 2>&1 && kdialog --title " + shellQuote(title) +
+                     " --getexistingdirectory " + shellQuote(dir) + " 2>/dev/null");
+}
 #endif
 
 }  // namespace it::platform

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "assets/LivingFrames.h"
 #include "modes/MovingLights.h"
 
 namespace it {
@@ -223,13 +224,21 @@ void FloatingMode::render() {
     const glm::mat4 view = ctx_.cam.view();
     const float opacity = static_cast<float>(ctx_.cfg.opacity);
     const bool physics = activeCollisions_ == "physics";
+    const bool slab = caps::kDesktop && ctx_.cfg.globals.pi.cardBevel;
+    const int liveSlots = ctx_.living ? ctx_.living->activeClipCount() : 0;
+    ctx_.gfx.tunnelBend = glm::vec2(0.0f);
     batch_.clear();
-    for (const auto& c : cards_) {
+    for (size_t i = 0; i < cards_.size(); ++i) {
+        const auto& c = cards_[i];
         glm::mat4 m = glm::translate(glm::mat4(1.0f), c.body.pos);
         if (physics) m *= glm::mat4_cast(c.orient);
         else if (c.rot != glm::vec3(0.0f)) m *= glm::mat4_cast(quatXYZ(c.rot.x, c.rot.y, c.rot.z));
-        m = glm::scale(m, glm::vec3(c.size, 1.0f));
-        batch_.add(&ctx_.gfx.quad, m, glm::mat3(1.0f), c.tex.get(), view, opacity, c.burn);
+        const gl::Mesh* mesh = (slab && !c.tex->hasAlpha) ? &ctx_.gfx.cardSlab : &ctx_.gfx.quad;
+        m = glm::scale(m, glm::vec3(c.size, slab ? std::min(c.size.x, c.size.y) : 1.0f));
+        GLuint liveTex = 0;
+        if (liveSlots > 0 && !c.tex->hasAlpha && (i % 7 == 0))
+            liveTex = ctx_.living->textureForSlot((i / 7) % static_cast<size_t>(liveSlots));
+        batch_.add(mesh, m, glm::mat3(1.0f), c.tex.get(), view, opacity, c.burn, liveTex);
     }
     debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);

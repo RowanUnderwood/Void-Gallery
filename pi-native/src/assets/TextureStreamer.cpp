@@ -159,6 +159,7 @@ void TextureStreamer::update(size_t byteBudget, int maxUploads) {
         tex->opaque[1] = d.img.opaqueV0;
         tex->opaque[2] = d.img.opaqueU1;
         tex->opaque[3] = d.img.opaqueV1;
+        tex->avgColor = {d.img.avgColor[0], d.img.avgColor[1], d.img.avgColor[2]};
         tex->bytes = d.img.bytes() * 4 / 3;  // + mip chain
         tex->key = d.key;
         tex->label = std::move(d.img.label);

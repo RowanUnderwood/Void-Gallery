@@ -68,6 +68,33 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "videoMinLengthSec", p.videoMinLengthSec);
     readField(j, "videoRejectBlack", p.videoRejectBlack);
     readField(j, "videoCropLetterbox", p.videoCropLetterbox);
+    readField(j, "videoHwAccel", p.videoHwAccel);
+    readField(j, "videoHdrToneMap", p.videoHdrToneMap);
+    readField(j, "videoKeyframeOnly", p.videoKeyframeOnly);
+    readField(j, "livingFrames", p.livingFrames);
+    readField(j, "livingFramesCount", p.livingFramesCount);
+    readField(j, "hdrPipeline", p.hdrPipeline);
+    readField(j, "toneMap", p.toneMap);
+    readField(j, "exposure", p.exposure);
+    readField(j, "softShadows", p.softShadows);
+    readField(j, "dofEnabled", p.dofEnabled);
+    readField(j, "dofStrength", p.dofStrength);
+    readField(j, "moodPreset", p.moodPreset);
+    readField(j, "adaptivePalette", p.adaptivePalette);
+    readField(j, "adaptiveStrength", p.adaptiveStrength);
+    readField(j, "volumetricLights", p.volumetricLights);
+    readField(j, "dustMotes", p.dustMotes);
+    readField(j, "tunnelCurve", p.tunnelCurve);
+    readField(j, "tunnelCurveStrength", p.tunnelCurveStrength);
+    readField(j, "cardBevel", p.cardBevel);
+    readField(j, "gridWave", p.gridWave);
+    readField(j, "randomTransition", p.randomTransition);
+    readField(j, "audioReactive", p.audioReactive);
+    readField(j, "audioSensitivity", p.audioSensitivity);
+    readField(j, "showNowPlaying", p.showNowPlaying);
+    readField(j, "multiMonitorAll", p.multiMonitorAll);
+    readField(j, "webRemote", p.webRemote);
+    readField(j, "webRemotePort", p.webRemotePort);
 }
 
 void writePi(json& j, const PiSettings& p) {
@@ -99,6 +126,33 @@ void writePi(json& j, const PiSettings& p) {
     j["videoMinLengthSec"] = p.videoMinLengthSec;
     j["videoRejectBlack"] = p.videoRejectBlack;
     j["videoCropLetterbox"] = p.videoCropLetterbox;
+    j["videoHwAccel"] = p.videoHwAccel;
+    j["videoHdrToneMap"] = p.videoHdrToneMap;
+    j["videoKeyframeOnly"] = p.videoKeyframeOnly;
+    j["livingFrames"] = p.livingFrames;
+    j["livingFramesCount"] = p.livingFramesCount;
+    j["hdrPipeline"] = p.hdrPipeline;
+    j["toneMap"] = p.toneMap;
+    j["exposure"] = p.exposure;
+    j["softShadows"] = p.softShadows;
+    j["dofEnabled"] = p.dofEnabled;
+    j["dofStrength"] = p.dofStrength;
+    j["moodPreset"] = p.moodPreset;
+    j["adaptivePalette"] = p.adaptivePalette;
+    j["adaptiveStrength"] = p.adaptiveStrength;
+    j["volumetricLights"] = p.volumetricLights;
+    j["dustMotes"] = p.dustMotes;
+    j["tunnelCurve"] = p.tunnelCurve;
+    j["tunnelCurveStrength"] = p.tunnelCurveStrength;
+    j["cardBevel"] = p.cardBevel;
+    j["gridWave"] = p.gridWave;
+    j["randomTransition"] = p.randomTransition;
+    j["audioReactive"] = p.audioReactive;
+    j["audioSensitivity"] = p.audioSensitivity;
+    j["showNowPlaying"] = p.showNowPlaying;
+    j["multiMonitorAll"] = p.multiMonitorAll;
+    j["webRemote"] = p.webRemote;
+    j["webRemotePort"] = p.webRemotePort;
 }
 
 #define IT_FX_FIELDS(X)                                                                                   \
@@ -189,7 +243,11 @@ Config::Config() {
         pi.maxLights = caps::kMaxLightsPerDraw;
         pi.uploadBytesPerFrame = 32 * 1024 * 1024;
         pi.textureMemoryMB = 4096;
-        pi.qualityPreset = "ultra";  // tuned on an RTX 5090 @ 3840x2160; pick a lower preset for weaker GPUs
+        pi.hdrPipeline = true;
+        pi.softShadows = true;
+        pi.cardBevel = true;
+        pi.randomTransition = "crossfade";
+        pi.qualityPreset = "ultra";  // tuned on RTX 5090 / RTX Spark; pick a lower preset for weaker GPUs
         applyQualityPreset(*this, pi.qualityPreset);
     } else {
         // The kiosk default is the 30 fps "quality" preset (Light FX on); "performance" is 60 fps.
@@ -202,10 +260,10 @@ bool applyQualityPreset(Config& c, const std::string& name) {
     auto& pi = c.globals.pi;
     auto& fx = c.globals.fx;
     if (!caps::kDesktop) {
-        // Raspberry Pi 5. "performance": the original kiosk settings at 60 fps, Light FX off.
-        // "quality": 30 fps with the headroom spent on maze shadows and Light FX. Measured on the Pi 5
-        // (1080x1920 rotated, uncapped p99): Light FX itself is ~free, but MSAA (any sample count:
-        // the cost is the multisampled target) adds 10-20 ms and bloom ~15 ms, so both stay off.
+        // Raspberry Pi 5. "performance": 60 fps direct scanout, Light FX off.
+        // "quality": 30 fps direct scanout with cached maze shadows, volumetric cones, dust motes,
+        // adaptive palette, and Light FX. Offscreen HDR/bloom add ~15-20 ms on VideoCore VII so they
+        // stay off in presets (still toggleable manually in Settings).
         const bool quality = name == "quality";
         if (!quality && name != "performance") return false;
         pi.frameCap = quality ? 30 : 60;
@@ -215,6 +273,12 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         pi.maxLights = 4;
         pi.normalMaps = true;
         pi.maxTextureEdge = 1024;
+        pi.hdrPipeline = false;
+        pi.softShadows = false;
+        pi.cardBevel = false;
+        pi.volumetricLights = quality;
+        pi.dustMotes = quality;
+        pi.dofEnabled = false;
         for (auto& [mode, m] : c.modes) m.mazeShadowRes = 512;
         fx.enabled = quality;
         fx.models = fx.paths = fx.emitters = fx.impacts = fx.flashes = fx.spotlights = true;
@@ -243,15 +307,17 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         int shadowedSpots;
         int fxShadowRes;
         bool bloom;
+        bool hdr;
+        bool softShadows;
     };
     // ultra = every quality setting at its maximum. Measured on the dev machine (RTX 5090, 3840x2160,
     // vsync off): worst GPU p99 1.4 ms per frame, and 4 ms with every content limit maxed + 3D SBS,
     // i.e. far above 60 fps. Lower presets are for weaker GPUs / integrated graphics.
     static const Preset presets[] = {
-        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter", 0, 0, 512, false},
-        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half", 4000, 0, 1024, false},
-        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half", 12000, 2, 1024, true},
-        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full", 32000, 4, 2048, true},
+        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter", 0, 0, 512, false, false, false},
+        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half", 4000, 0, 1024, true, true, true},
+        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half", 12000, 2, 1024, true, true, true},
+        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full", 32000, 4, 2048, true, true, true},
     };
     for (const auto& p : presets) {
         if (name != p.name) continue;
@@ -262,6 +328,8 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         pi.normalMaps = true;
         pi.roughnessMaps = p.roughness;
         pi.maxTextureEdge = p.textureEdge;
+        pi.hdrPipeline = p.hdr;
+        pi.softShadows = p.softShadows;
         c.globals.quality = p.images;
         fx.emitters = p.particles > 0;
         if (p.particles > 0) fx.maxParticles = p.particles;
@@ -276,6 +344,112 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         return true;
     }
     return false;
+}
+
+bool applyMoodPreset(Config& c, const std::string& name) {
+    auto& pi = c.globals.pi;
+    auto& fx = c.globals.fx;
+    if (name == "museum") {
+        pi.adaptivePalette = true;
+        pi.adaptiveStrength = 0.25;
+        pi.volumetricLights = true;
+        pi.dustMotes = true;
+        pi.tunnelCurve = false;
+        pi.cardBevel = true;
+        pi.gridWave = false;
+        pi.toneMap = "pbr_neutral";
+        pi.exposure = 1.05;
+        pi.randomTransition = "crossfade";
+        pi.regenTransition = "fade";
+        fx.enabled = true;
+        fx.chaos = 0.2;
+        fx.impacts = false;
+        c.modes["maze"].navStyle = "curator";
+        c.modes["maze"].ambientIntensity = 0.12;
+        c.modes["maze"].lightColorMode = "white";
+        c.modes["floating"].lightColorMode = "white";
+        c.modes["tunnel"].lightColorMode = "adaptive";
+        c.modes["grid"].lightColorMode = "white";
+    } else if (name == "neon") {
+        pi.adaptivePalette = true;
+        pi.adaptiveStrength = 0.5;
+        pi.volumetricLights = true;
+        pi.dustMotes = true;
+        pi.tunnelCurve = true;
+        pi.tunnelCurveStrength = 0.65;
+        pi.cardBevel = true;
+        pi.gridWave = true;
+        pi.toneMap = "agx";
+        pi.exposure = 1.15;
+        pi.randomTransition = "warp";
+        pi.regenTransition = "warp";
+        fx.enabled = true;
+        fx.chaos = 0.7;
+        fx.impacts = true;
+        for (auto& [k, m] : c.modes) m.lightColorMode = "random";
+        c.modes["maze"].navStyle = "modern";
+    } else if (name == "cinema") {
+        pi.adaptivePalette = true;
+        pi.adaptiveStrength = 0.45;
+        pi.volumetricLights = true;
+        pi.dustMotes = true;
+        pi.tunnelCurve = true;
+        pi.tunnelCurveStrength = 0.35;
+        pi.cardBevel = true;
+        pi.gridWave = true;
+        pi.dofEnabled = caps::kDesktop;
+        pi.dofStrength = 0.3;
+        pi.toneMap = "agx";
+        pi.exposure = 1.0;
+        pi.randomTransition = "crossfade";
+        pi.regenTransition = "fade";
+        fx.enabled = true;
+        fx.chaos = 0.3;
+        fx.impacts = false;
+        for (auto& [k, m] : c.modes) m.lightColorMode = "adaptive";
+        c.modes["maze"].navStyle = "curator";
+    } else if (name == "chaos") {
+        pi.adaptivePalette = true;
+        pi.adaptiveStrength = 0.4;
+        pi.volumetricLights = true;
+        pi.dustMotes = true;
+        pi.tunnelCurve = true;
+        pi.tunnelCurveStrength = 0.8;
+        pi.cardBevel = true;
+        pi.gridWave = true;
+        pi.toneMap = "aces";
+        pi.exposure = 1.1;
+        pi.randomTransition = "warp";
+        pi.regenTransition = "warp";
+        fx.enabled = true;
+        fx.chaos = 0.95;
+        fx.models = fx.paths = fx.emitters = fx.impacts = fx.flashes = fx.spotlights = true;
+        fx.impactsPerMinute = 6.0;
+        c.modes["floating"].floatingCollisions = "physics";
+        for (auto& [k, m] : c.modes) m.lightColorMode = "random";
+    } else if (name == "classic") {
+        pi.adaptivePalette = false;
+        pi.volumetricLights = false;
+        pi.dustMotes = false;
+        pi.tunnelCurve = false;
+        pi.cardBevel = false;
+        pi.gridWave = false;
+        pi.dofEnabled = false;
+        pi.toneMap = "pbr_neutral";
+        pi.exposure = 1.0;
+        pi.randomTransition = "fade";
+        pi.regenTransition = "fade";
+        fx.enabled = false;
+        c.modes["maze"].navStyle = "win95";
+        c.modes["floating"].lightColorMode = "white";
+        c.modes["tunnel"].lightColorMode = "random";
+        c.modes["grid"].lightColorMode = "white";
+        c.modes["maze"].lightColorMode = "white";
+    } else {
+        return false;
+    }
+    pi.moodPreset = name;
+    return true;
 }
 
 void Config::apply(const json& doc) {
@@ -358,10 +532,11 @@ void Config::clampToPlatform() {
         m.maxUploadsPerFrame = std::clamp(m.maxUploadsPerFrame, 1, 20);
         m.tunnelRotation = ((m.tunnelRotation % 360) + 360) % 360 / 90 * 90;
         m.mazeWalkingSpeed = std::clamp(m.mazeWalkingSpeed, 0.1, 5.0);
-        if (m.navStyle != "win95" && m.navStyle != "modern") m.navStyle = "win95";
+        if (m.navStyle != "win95" && m.navStyle != "modern" && m.navStyle != "curator") m.navStyle = "win95";
         if (m.floatingCollisions != "off" && m.floatingCollisions != "makeway" && m.floatingCollisions != "physics")
             m.floatingCollisions = "makeway";
-        if (m.lightColorMode != "white" && m.lightColorMode != "random") m.lightColorMode = "white";
+        if (m.lightColorMode != "white" && m.lightColorMode != "random" && m.lightColorMode != "adaptive")
+            m.lightColorMode = "white";
     }
     auto& pi = globals.pi;
     if (caps::kDesktop) {
@@ -374,19 +549,34 @@ void Config::clampToPlatform() {
     pi.renderScale = std::clamp(pi.renderScale, 0.5, caps::kMaxRenderScale);
     pi.msaa = pi.msaa >= 8 ? 8 : pi.msaa >= 4 ? 4 : pi.msaa >= 2 ? 2 : 0;
     pi.msaa = std::min(pi.msaa, caps::kMaxMsaa);
-    pi.maxTextureEdge = std::clamp(pi.maxTextureEdge, 128, 2048);
-    pi.uploadBytesPerFrame = std::clamp(pi.uploadBytesPerFrame, 256 * 1024, 64 * 1024 * 1024);
+    pi.maxTextureEdge = std::clamp(pi.maxTextureEdge, 128, caps::kDesktop ? 4096 : 2048);
+    pi.uploadBytesPerFrame =
+        std::clamp(pi.uploadBytesPerFrame, 256 * 1024, caps::kDesktop ? 128 * 1024 * 1024 : 32 * 1024 * 1024);
     pi.maxLights = std::clamp(pi.maxLights, 0, caps::kMaxLightsPerDraw);
-    pi.textureMemoryMB = std::clamp(pi.textureMemoryMB, 128, 4096);
+    pi.textureMemoryMB = std::clamp(pi.textureMemoryMB, 128, caps::kDesktop ? 16384 : 2048);
     if (pi.mazeShadows != "off" && pi.mazeShadows != "nearest" && pi.mazeShadows != "all") pi.mazeShadows = "off";
     if (!caps::kDesktop && pi.mazeShadows == "all") pi.mazeShadows = "nearest";
-    if (pi.regenTransition != "fade" && pi.regenTransition != "cut" && pi.regenTransition != "flip")
+    if (pi.regenTransition != "fade" && pi.regenTransition != "cut" && pi.regenTransition != "flip" &&
+        pi.regenTransition != "warp")
         pi.regenTransition = "fade";
     if (!caps::kDesktop) {
         if (pi.regenTransition == "flip") pi.regenTransition = "fade";
         pi.roughnessMaps = false;
-        // useStereo is left as-is (the web viewer's setting); the Pi renderer simply ignores it.
+        pi.dofEnabled = false;
+        // useStereo is left as-is; the GLES renderer ignores it.
     }
+    if (pi.toneMap != "agx" && pi.toneMap != "pbr_neutral" && pi.toneMap != "aces" && pi.toneMap != "none")
+        pi.toneMap = "agx";
+    pi.exposure = std::clamp(pi.exposure, 0.25, 3.0);
+    pi.dofStrength = std::clamp(pi.dofStrength, 0.0, 1.0);
+    pi.adaptiveStrength = std::clamp(pi.adaptiveStrength, 0.0, 1.0);
+    pi.tunnelCurveStrength = std::clamp(pi.tunnelCurveStrength, 0.0, 1.0);
+    pi.audioSensitivity = std::clamp(pi.audioSensitivity, 0.0, 2.0);
+    if (pi.randomTransition != "fade" && pi.randomTransition != "crossfade" && pi.randomTransition != "warp")
+        pi.randomTransition = "crossfade";
+    pi.livingFramesCount = std::clamp(pi.livingFramesCount, 1, 6);
+    if (!caps::kVideo || !caps::kDesktop) pi.livingFrames = false;
+    pi.webRemotePort = std::clamp(pi.webRemotePort, 1024, 65535);
     if (pi.videoSkipMode != "auto" && pi.videoSkipMode != "custom") pi.videoSkipMode = "auto";
     pi.videoSkipStartMin = std::clamp(pi.videoSkipStartMin, 0.0, 30.0);
     pi.videoSkipEndMin = std::clamp(pi.videoSkipEndMin, 0.0, 30.0);

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "assets/AsyncLoader.h"
+#include "assets/LivingFrames.h"
 #include "assets/TextureStreamer.h"
 #include "config/Config.h"
 #include "modes/Mode.h"
@@ -17,10 +18,12 @@
 #include "render/Gl.h"
 #include "render/Renderer.h"
 #include "ui/Ui.h"
+#include "util/AudioReactive.h"
 #include "util/FramePacer.h"
 #include "util/FrameStats.h"
 #include "util/GpuTimer.h"
 #include "util/Thermal.h"
+#include "util/WebRemote.h"
 
 namespace it {
 
@@ -49,6 +52,7 @@ struct AppOptions {
     float shotDelay = 4.0f;
     SaverMode saver = SaverMode::None;
     void* previewParent = nullptr;  // HWND for /p
+    int webRemotePort = -1;         // --web-remote [port]: >= 0 enables LAN web remote
 };
 
 // Exit codes understood by deploy/imagetunnel.service.
@@ -90,6 +94,11 @@ private:
     void applyVideoOptions();
     std::string videoStatus(bool forOverlay) const;
     void browseFolder(bool video);
+    void pollWebRemote();
+    void favoriteCurrent();
+    void triggerNextMode();
+    void updateAdaptivePalette(float dt);
+    void syncLivingFrames();
 
     float effectiveRenderScale() const;
     bool updateRandomMode(float dt, bool loading);
@@ -139,8 +148,12 @@ private:
     AutoQuality autoQ_;
     std::unique_ptr<ThermalMonitor> thermal_;
     std::unique_ptr<GpuTimer> gpuTimer_;
+    std::unique_ptr<LivingFrames> living_;
+    WebRemote remote_;
+    AudioReactive audio_;
 
     bool running_ = true;
+    bool paused_ = false;
     int exitCode_ = kExitRestart;
     bool benchStarted_ = false;
     bool benchPassed_ = true;
@@ -157,6 +170,7 @@ private:
     RandomPhase randomPhase_ = RandomPhase::None;
     std::string randomNext_;
     float randomFade_ = 0.0f;
+    bool captureCrossfade_ = false;
     bool glDebug_ = false;  // IT_GL_DEBUG=1: report glGetError() every frame
 };
 
