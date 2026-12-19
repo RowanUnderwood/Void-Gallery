@@ -36,6 +36,10 @@ struct RemoteSnapshot {
     bool volumetricLights = true;
     bool tunnelCurve = false;
     bool hdrPipeline = true;
+    double opacity = 1.0;
+    nlohmann::json config;   // full Config::toJson() snapshot
+    nlohmann::json caps;     // platform limits, feature flags, and 3D model list
+    nlohmann::json runtime;  // live stats/diagnostics (source, render size, textures, status, errors)
 };
 
 class WebRemote {

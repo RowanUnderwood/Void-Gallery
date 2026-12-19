@@ -13,6 +13,8 @@
 #include <stb_image_write.h>  // implementation in main.cpp
 
 #include "assets/VideoIndex.h"
+#include "fx/Models.h"
+#include "modes/ChristmasMode.h"
 #include "modes/FloatingMode.h"
 #include "modes/GridMode.h"
 #include "modes/MazeMode.h"
@@ -126,6 +128,9 @@ int App::run(const AppOptions& opts) {
     auto maze = std::make_unique<MazeMode>(*ctx_);
     maze_ = maze.get();
     modes_["maze"] = std::move(maze);
+    auto christmas = std::make_unique<ChristmasMode>(*ctx_);
+    christmas_ = christmas.get();
+    modes_["Christmas"] = std::move(christmas);
 
     applySwapInterval();
     remote_.configure(cfg_.globals.pi.webRemote && opts_.saver != SaverMode::Preview, cfg_.globals.pi.webRemotePort);
@@ -280,6 +285,7 @@ void App::shutdown() {
     modes_.clear();
     mode_ = nullptr;
     maze_ = nullptr;
+    christmas_ = nullptr;
     if (living_) living_->release();
     living_.reset();
     streamer_.reset();
@@ -720,6 +726,10 @@ void App::applyActions(const UiActions& a) {
         paused_ = !paused_;
         ui_.toast(paused_ ? "Paused" : "Resumed", 1.5f);
     }
+    if (a.regenerateTree && christmas_ && cfg_.activeMode == "Christmas") {
+        christmas_->requestNewTree();
+        ui_.toast("Generating a new Christmas tree...", 1.8f);
+    }
     if (a.uiScaleChanged) ui_.applyScale(static_cast<float>(cfg_.globals.pi.uiScale));
     if (a.nextMode) triggerNextMode();
     if (a.favoriteCurrent) favoriteCurrent();
@@ -890,6 +900,9 @@ void App::handleEvents() {
                     cfg_.globals.pi.randomMode = false;
                     switchMode("maze");
                 } else if (k == SDLK_5) {
+                    cfg_.globals.pi.randomMode = false;
+                    switchMode("Christmas");
+                } else if (k == SDLK_6) {
                     cfg_.globals.pi.randomMode = !cfg_.globals.pi.randomMode;
                     ui_.toast(cfg_.globals.pi.randomMode ? "Random mode ON" : "Random mode OFF", 1.8f);
                 } else if (k == SDLK_r && !ctrl) reloadFromServer();
@@ -947,6 +960,11 @@ void App::triggerNextMode() {
 void App::pollWebRemote() {
     if (!remote_.running()) return;
     if (frameIndex_ % 15 == 0) {
+        static const std::vector<std::string> kModelNames = [] {
+            std::vector<std::string> out;
+            for (const auto& def : fx::modelLibrary()) out.push_back(def.name);
+            return out;
+        }();
         RemoteSnapshot rs;
         rs.activeMode = cfg_.activeMode;
         rs.randomMode = cfg_.globals.pi.randomMode;
@@ -964,6 +982,44 @@ void App::pollWebRemote() {
         rs.volumetricLights = cfg_.globals.pi.volumetricLights;
         rs.tunnelCurve = cfg_.globals.pi.tunnelCurve;
         rs.hdrPipeline = cfg_.globals.pi.hdrPipeline;
+        rs.opacity = cfg_.opacity;
+        rs.config = cfg_.toJson();
+        rs.caps = {
+            {"desktop", caps::kDesktop},
+            {"video", caps::kVideo},
+            {"maxTunnelRows", caps::kMaxTunnelRows},
+            {"maxGridDim", caps::kMaxGridDim},
+            {"maxFloating", caps::kMaxFloating},
+            {"maxMazeComplexity", caps::kMaxMazeComplexity},
+            {"maxMazeImages", caps::kMaxMazeImages},
+            {"maxChristmasImages", caps::kMaxChristmasImages},
+            {"maxLightCount", caps::kMaxLightCount},
+            {"maxLightsPerDraw", caps::kMaxLightsPerDraw},
+            {"maxAnisotropy", caps::kMaxAnisotropy},
+            {"gpuMaxAniso", static_cast<int>(gl::maxAnisotropy())},
+            {"maxShadowRes", caps::kMaxShadowRes},
+            {"maxMsaa", caps::kMaxMsaa},
+            {"maxRenderScale", caps::kMaxRenderScale},
+            {"maxParticles", caps::kMaxParticles},
+            {"maxShadowedSpots", caps::kMaxShadowedSpots},
+            {"maxFxShadowRes", caps::kMaxFxShadowRes},
+            {"models", kModelNames},
+        };
+        rs.runtime = {
+            {"source", videoActive_ ? streamer_->source()->describe()
+                                    : (sourceSpec_.empty() ? std::string("(none)") : source_->describe())},
+            {"offline", !videoActive_ && source_->isOffline()},
+            {"throttled", thermal_->throttled()},
+            {"autoQualityLevel", autoQ_.level()},
+            {"texturesResident", TextureStreamer::residentCount()},
+            {"textureMB", TextureStreamer::residentBytes() / (1024 * 1024)},
+            {"renderW", target_->width()},
+            {"renderH", target_->height()},
+            {"hdrActive", target_->isHdr()},
+            {"modeStatus", mode_->status()},
+            {"videoStatus", caps::kVideo ? videoStatus(false) : std::string()},
+            {"lastError", streamer_->lastError()},
+        };
         remote_.publishState(rs);
     }
     for (const auto& cmd : remote_.pollCommands()) {
@@ -975,6 +1031,20 @@ void App::pollWebRemote() {
             favoriteCurrent();
         } else if (cmd.type == "save") {
             saveConfig();
+        } else if (cmd.type == "reload_server") {
+            reloadFromServer();
+        } else if (cmd.type == "rescan_videos") {
+            UiActions a;
+            a.rescanVideos = true;
+            applyActions(a);
+        } else if (cmd.type == "regenerate_tree") {
+            UiActions a;
+            a.regenerateTree = true;
+            applyActions(a);
+        } else if (cmd.type == "quit") {
+            UiActions a;
+            a.quit = true;
+            applyActions(a);
         } else if (cmd.type == "switch_mode") {
             if (cmd.value == "random") {
                 cfg_.globals.pi.randomMode = true;
@@ -983,13 +1053,28 @@ void App::pollWebRemote() {
                 switchMode(cmd.value);
             }
         } else if (cmd.type == "mood") {
-            if (applyMoodPreset(cfg_, cmd.value)) {
-                cfg_.clampToPlatform();
-                if (mode_->usesMovingLights()) lights_.setup(cfg_.cur());
-                if (maze_) maze_->resetSpotColors();
-            }
+            UiActions a;
+            cfg_.globals.pi.moodPreset = cmd.value;
+            a.moodChanged = true;
+            applyActions(a);
+        } else if (cmd.type == "quality_preset") {
+            UiActions a;
+            cfg_.globals.pi.qualityPreset = cmd.value;
+            a.presetChanged = true;
+            applyActions(a);
         } else if (cmd.type == "config_patch" && cmd.patch.is_object()) {
             const auto& j = cmd.patch;
+            // Structured full-settings patch (globals / modes) routed through Config::apply + UiActions.
+            if (j.contains("globals") || j.contains("modes")) {
+                json clean = json::object();
+                if (j.contains("globals") && j["globals"].is_object()) clean["globals"] = j["globals"];
+                if (j.contains("modes") && j["modes"].is_object()) clean["modes"] = j["modes"];
+                cfg_.apply(clean);
+                cfg_.clampToPlatform();
+            }
+            if (j.contains("opacity") && j["opacity"].is_number())
+                cfg_.opacity = std::clamp(j["opacity"].get<double>(), 0.0, 1.0);
+            // Backward-compatible flat shortcuts
             if (j.contains("speed") && j["speed"].is_number())
                 cfg_.cur().cameraSpeed = std::clamp(j["speed"].get<double>(), 0.1, 4.0);
             if (j.contains("chaos") && j["chaos"].is_number())
@@ -1006,6 +1091,20 @@ void App::pollWebRemote() {
                 cfg_.globals.pi.tunnelCurve = j["tunnelCurve"].get<bool>();
             if (j.contains("hdrPipeline") && j["hdrPipeline"].is_boolean())
                 cfg_.globals.pi.hdrPipeline = j["hdrPipeline"].get<bool>();
+
+            UiActions a;
+            a.rebuild = j.value("rebuild", false);
+            a.reloadSequence = j.value("reloadSequence", false);
+            a.resetReload = j.value("resetReload", false);
+            a.lightsChanged = j.value("lightsChanged", false);
+            a.materialsChanged = j.value("materialsChanged", false);
+            a.anisoChanged = j.value("anisoChanged", false);
+            a.frameCapChanged = j.value("frameCapChanged", false);
+            a.sourceChanged = j.value("sourceChanged", false);
+            a.videoOptionsChanged = j.value("videoOptionsChanged", false);
+            a.audioChanged = j.value("audioChanged", false);
+            a.uiScaleChanged = j.value("uiScaleChanged", false);
+            applyActions(a);
         }
     }
 }
@@ -1070,6 +1169,7 @@ std::string App::pickRandomNext() {
     const std::string current = cfg_.activeMode;
     for (const auto& n : Config::modeNames()) {
         if (n == current) continue;
+        if (n == "Christmas" && !cfg_.globals.pi.includeChristmasInRandom) continue;
         if (videoActive_) {
             cfg_.activeMode = n;  // texturesNeeded() reads the active mode's settings
             const size_t needed = modes_.at(n)->texturesNeeded();

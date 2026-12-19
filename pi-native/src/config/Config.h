@@ -132,6 +132,13 @@ struct PiSettings {
     bool audioReactive = false;        // optional system audio loopback pulse
     double audioSensitivity = 0.6;     // 0..2
 
+    // Christmas tree mode settings
+    bool includeChristmasInRandom = false;  // seasonal mode: excluded from Random mode unless opted in
+    double treeRegenInterval = 90.0;        // seconds before auto-generating a brand-new procedural tree
+    std::string treeTheme = "random";       // "random"|"classic"|"winter"|"jewel"|"peppermint"|"woodland"|"adaptive"
+    std::string treeLightStyle = "random";  // "random"|"string"|"fairy"|"cluster"|"cascade"
+    double treeOrnamentDensity = 1.0;       // 0.4..1.6 ornament/garland density multiplier
+
     // UX, kiosk & screensaver
     bool showNowPlaying = false;       // subtle corner caption of the front-most image/video
     double uiScale = 1.0;              // 0.75..1.50 user UI scale multiplier
@@ -185,6 +192,7 @@ constexpr int kMaxGridDim = 20;
 constexpr int kMaxFloating = 500;
 constexpr int kMaxMazeComplexity = 41;
 constexpr int kMaxMazeImages = 200;
+constexpr int kMaxChristmasImages = 90;
 constexpr int kMaxLightCount = 20;
 constexpr int kMaxLightsPerDraw = 8;
 constexpr int kMaxAnisotropy = 16;
@@ -202,6 +210,7 @@ constexpr int kMaxGridDim = 12;
 constexpr int kMaxFloating = 150;
 constexpr int kMaxMazeComplexity = 31;
 constexpr int kMaxMazeImages = 120;
+constexpr int kMaxChristmasImages = 44;
 constexpr int kMaxLightCount = 8;
 constexpr int kMaxLightsPerDraw = 4;
 constexpr int kMaxAnisotropy = 4;

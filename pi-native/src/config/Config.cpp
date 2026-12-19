@@ -93,6 +93,11 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "randomTransition", p.randomTransition);
     readField(j, "audioReactive", p.audioReactive);
     readField(j, "audioSensitivity", p.audioSensitivity);
+    readField(j, "includeChristmasInRandom", p.includeChristmasInRandom);
+    readField(j, "treeRegenInterval", p.treeRegenInterval);
+    readField(j, "treeTheme", p.treeTheme);
+    readField(j, "treeLightStyle", p.treeLightStyle);
+    readField(j, "treeOrnamentDensity", p.treeOrnamentDensity);
     readField(j, "showNowPlaying", p.showNowPlaying);
     readField(j, "uiScale", p.uiScale);
     readField(j, "multiMonitorAll", p.multiMonitorAll);
@@ -154,6 +159,11 @@ void writePi(json& j, const PiSettings& p) {
     j["randomTransition"] = p.randomTransition;
     j["audioReactive"] = p.audioReactive;
     j["audioSensitivity"] = p.audioSensitivity;
+    j["includeChristmasInRandom"] = p.includeChristmasInRandom;
+    j["treeRegenInterval"] = p.treeRegenInterval;
+    j["treeTheme"] = p.treeTheme;
+    j["treeLightStyle"] = p.treeLightStyle;
+    j["treeOrnamentDensity"] = p.treeOrnamentDensity;
     j["showNowPlaying"] = p.showNowPlaying;
     j["uiScale"] = p.uiScale;
     j["multiMonitorAll"] = p.multiMonitorAll;
@@ -186,7 +196,7 @@ int clampOdd(int v, int lo, int hi) {
 }  // namespace
 
 const std::vector<std::string>& Config::modeNames() {
-    static const std::vector<std::string> names = {"floating", "tunnel", "grid", "maze"};
+    static const std::vector<std::string> names = {"floating", "tunnel", "grid", "maze", "Christmas"};
     return names;
 }
 
@@ -237,6 +247,16 @@ ModeSettings Config::defaultsFor(const std::string& mode) {
         m.maxUploadsPerFrame = 1;
         m.anisotropyLevel = 4;
         m.mazeShadowRes = 512;
+    } else if (mode == "Christmas") {
+        m.stereoEyeSep = 0.25;
+        m.cameraSpeed = 1.0;
+        m.fogDensity = 0.0020;
+        m.totalImages = caps::kDesktop ? 56 : 32;
+        m.ambientIntensity = 0.16;
+        m.lightIntensity = 1200;
+        m.lightColorMode = "adaptive";
+        m.maxUploadsPerFrame = 2;
+        m.anisotropyLevel = 4;
     }
     return m;
 }
@@ -584,6 +604,15 @@ void Config::clampToPlatform() {
     pi.uiScale = std::clamp(pi.uiScale, 0.75, 1.5);
     pi.tunnelCurveStrength = std::clamp(pi.tunnelCurveStrength, 0.0, 1.0);
     pi.audioSensitivity = std::clamp(pi.audioSensitivity, 0.0, 2.0);
+    pi.treeRegenInterval = std::clamp(pi.treeRegenInterval, 20.0, 600.0);
+    if (pi.treeTheme != "random" && pi.treeTheme != "classic" && pi.treeTheme != "winter" &&
+        pi.treeTheme != "jewel" && pi.treeTheme != "peppermint" && pi.treeTheme != "woodland" &&
+        pi.treeTheme != "adaptive")
+        pi.treeTheme = "random";
+    if (pi.treeLightStyle != "random" && pi.treeLightStyle != "string" && pi.treeLightStyle != "fairy" &&
+        pi.treeLightStyle != "cluster" && pi.treeLightStyle != "cascade")
+        pi.treeLightStyle = "random";
+    pi.treeOrnamentDensity = std::clamp(pi.treeOrnamentDensity, 0.4, 1.6);
     if (pi.randomTransition != "fade" && pi.randomTransition != "crossfade" && pi.randomTransition != "warp")
         pi.randomTransition = "crossfade";
     pi.livingFramesCount = std::clamp(pi.livingFramesCount, 1, 6);

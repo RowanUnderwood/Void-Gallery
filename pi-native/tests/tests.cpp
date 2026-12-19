@@ -27,6 +27,7 @@
 #include "assets/VideoIndex.h"
 #include "config/Config.h"
 #include "fx/Paths.h"
+#include "modes/ChristmasTreeGen.h"
 #include "modes/MakeWay.h"
 #include "modes/MazeGen.h"
 #include "modes/TunnelUv.h"
@@ -585,6 +586,59 @@ static void testNewConfigAndMoods() {
     CHECK(std::abs(c2.globals.pi.uiScale - 1.15) < 1e-6);
 }
 
+static void testChristmasTreeGen() {
+    // 1. Config registration, defaults, and round-trip.
+    const auto& names = Config::modeNames();
+    CHECK(std::find(names.begin(), names.end(), "Christmas") != names.end());
+    Config c;
+    CHECK(c.modes.count("Christmas") == 1);
+    CHECK(!c.globals.pi.includeChristmasInRandom);  // excluded from random by default
+    c.globals.pi.includeChristmasInRandom = true;
+    c.globals.pi.treeRegenInterval = 120.0;
+    c.globals.pi.treeTheme = "winter";
+    c.globals.pi.treeLightStyle = "cascade";
+    c.globals.pi.treeOrnamentDensity = 1.25;
+    c.clampToPlatform();
+    const json j = c.toJson();
+    Config c2;
+    c2.apply(j);
+    CHECK(c2.globals.pi.includeChristmasInRandom);
+    CHECK(std::abs(c2.globals.pi.treeRegenInterval - 120.0) < 1e-6);
+    CHECK(c2.globals.pi.treeTheme == "winter");
+    CHECK(c2.globals.pi.treeLightStyle == "cascade");
+    CHECK(std::abs(c2.globals.pi.treeOrnamentDensity - 1.25) < 1e-6);
+
+    // 2. Procedural tree generator produces valid, varied geometry across light styles & seeds.
+    std::mt19937 rng1(1225), rng2(2026);
+    TreeGenParams p;
+    p.highDetail = true;
+    p.targetPhotos = 48;
+    const GeneratedTree t1 = generateChristmasTree(p, rng1);
+    const GeneratedTree t2 = generateChristmasTree(p, rng2);
+    CHECK(!t1.foliage.verts.empty() && !t1.foliage.idx.empty());
+    CHECK(!t1.ornaments.verts.empty() && !t1.ornaments.idx.empty());
+    CHECK(!t1.glass.verts.empty() && !t1.glass.idx.empty());
+    CHECK(!t1.presents.empty());
+    CHECK(t1.photoSlots.size() >= 12);
+    CHECK(t1.bulbs.size() >= 150);
+    CHECK(t1.clusterLights.size() >= 8);
+    CHECK(!t1.corridors.empty());
+    CHECK(t1.seed != t2.seed);
+    for (const auto& v : t1.ornaments.verts)
+        CHECK(std::isfinite(v.pos.x) && std::isfinite(v.pos.y) && std::isfinite(v.pos.z) &&
+              std::isfinite(v.nrm.x) && std::isfinite(v.nrm.y) && std::isfinite(v.nrm.z));
+
+    // 3. Every explicit light style generates bulbs cleanly.
+    for (const char* ls : {"string", "fairy", "cluster", "cascade"}) {
+        TreeGenParams lp;
+        lp.lightStyleName = ls;
+        lp.highDetail = false;
+        std::mt19937 r(99);
+        const GeneratedTree t = generateChristmasTree(lp, r);
+        CHECK(!t.bulbs.empty());
+    }
+}
+
 int main() {
     testLocalImages();
     testWebRemoteSplitPost();
@@ -603,6 +657,7 @@ int main() {
     testDownscale();
     testHdrToneMapAndAccent();
     testNewConfigAndMoods();
+    testChristmasTreeGen();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

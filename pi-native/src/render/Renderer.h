@@ -50,6 +50,7 @@ struct Renderer {
     gl::Shader maze;
     gl::Shader unlit;
     gl::Shader prop;       // light models (fx)
+    gl::Shader tree;       // Christmas tree foliage, metallic/glitter/glass ornaments, topper
     gl::Shader particle;   // fx particles
     gl::Shader volumetric; // Fresnel-faded spotlight cones
     gl::Shader post;       // HDR resolve + bloom + DoF + tone map + dither + crossfade/warp

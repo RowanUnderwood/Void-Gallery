@@ -375,6 +375,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             if (pi.randomMode) {
                 sliderD("Switch Every (s)", pi.randomInterval, 10, 600, "%.0f");
                 comboStr("Mode Transition", pi.randomTransition, {"crossfade", "fade", "warp"});
+                ImGui::Checkbox("Include Christmas in Random", &pi.includeChristmasInRandom);
                 ImGui::TextDisabled("Active: %s (settings below apply to it)", mode.c_str());
             }
 
@@ -440,6 +441,19 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                 materialRow("Wall Texture", m.mazeWallTexture, pc.mazeTex[0]);
                 materialRow("Floor Texture", m.mazeFloorTexture, pc.mazeTex[1]);
                 materialRow("Ceiling Texture", m.mazeCeilingTexture, pc.mazeTex[2]);
+            } else if (mode == "Christmas") {
+                ImGui::Separator();
+                if (ImGui::Button("Generate New Tree")) a.regenerateTree = true;
+                ImGui::SameLine();
+                ImGui::Checkbox("Include in Random", &pi.includeChristmasInRandom);
+                sliderD("New Tree Every (s)", pi.treeRegenInterval, 20.0, 600.0, "%.0f");
+                a.rebuild |= comboStr("Tree Theme", pi.treeTheme,
+                                      {"random", "classic", "winter", "jewel", "peppermint", "woodland", "adaptive"});
+                a.rebuild |= comboStr("Light Style", pi.treeLightStyle,
+                                      {"random", "string", "fairy", "cluster", "cascade"});
+                a.rebuild |= sliderDFinish("Ornament Density", pi.treeOrnamentDensity, 0.4, 1.6, "%.2f");
+                a.resetReload |= sliderIFinish("Photo Ornaments", m.totalImages, 8, caps::kMaxChristmasImages);
+                comboStr("Regen Transition", pi.regenTransition, {"fade", "warp", "cut"});
             }
             ImGui::EndTabItem();
         }
@@ -523,11 +537,12 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
 
         // ===================================================================== LIGHTING & FX
         if (ImGui::BeginTabItem("Light FX")) {
-            if (mode != "maze") sliderD("Light Speed", m.lightSpeed, 0, 30);
+            const bool hasMoving = (mode != "maze" && mode != "Christmas");
+            if (hasMoving) sliderD("Light Speed", m.lightSpeed, 0, 30);
             sliderD("Ambient Brightness", m.ambientIntensity, 0, 3);
-            if (mode != "maze") a.lightsChanged |= sliderIFinish("Light Count", m.lightCount, 0, caps::kMaxLightCount);
+            if (hasMoving) a.lightsChanged |= sliderIFinish("Light Count", m.lightCount, 0, caps::kMaxLightCount);
             sliderD("Light Intensity", m.lightIntensity, 0, 3000, "%.0f");
-            a.lightsChanged |= comboStr("Light Color", m.lightColorMode, {"white", "random", "adaptive"});
+            if (mode != "Christmas") a.lightsChanged |= comboStr("Light Color", m.lightColorMode, {"white", "random", "adaptive"});
 
             ImGui::Separator();
             ImGui::Checkbox("Adaptive Image Palette", &pi.adaptivePalette);
@@ -550,7 +565,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             if (ImGui::Checkbox("Audio Reactive Pulse", &pi.audioReactive)) a.audioChanged = true;
             if (pi.audioReactive) sliderD("Audio Sensitivity", pi.audioSensitivity, 0.0, 2.0, "%.2f");
 
-            if (mode != "maze") {
+            if (hasMoving) {
                 ImGui::Separator();
                 a.lightsChanged |= ImGui::Checkbox("Light FX (off = classic orbs)", &fx.enabled);
                 if (fx.enabled) {
@@ -729,7 +744,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             ImGui::Separator();
             ImGui::TextDisabled("Hotkeys:");
             ImGui::TextDisabled("  H: Settings    P: Stats    I: Now Playing    Space: Pause");
-            ImGui::TextDisabled("  1-4: Modes     5: Random   N: Next Mode      F: Favorite");
+            ImGui::TextDisabled("  1-5: Modes     6: Random   N: Next Mode      F: Favorite");
             ImGui::TextDisabled("  R: Reload      F11: Fullscreen   Esc / Ctrl+Q: Quit");
 
             ImGui::Separator();

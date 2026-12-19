@@ -50,7 +50,7 @@ void usage() {
         "  --windowed           window instead of fullscreen\n"
         "  --threads N          decode worker threads (default: auto)\n"
         "  --web-remote [PORT]  enable embedded LAN HTTP remote control server (default port 8080)\n"
-        "  --bench MODE         run MODE (floating|tunnel|grid|maze) and report frame times\n"
+        "  --bench MODE         run MODE (floating|tunnel|grid|maze|Christmas) and report frame times\n"
         "  --seconds N          benchmark duration (default 120)\n"
         "  --shot PNG           save a screenshot of the window once the scene has run for\n"
         "                       --shot-delay seconds (default 4), then quit\n"
@@ -61,7 +61,7 @@ void usage() {
 #endif
         "Windows screensaver arguments: /s (run), /c (settings), /p <hwnd> (preview); none = settings.\n"
         "Keys: H settings, P performance, I now playing, Space pause, N next mode, F favorite,\n"
-        "      1-4 modes, 5 random, R reload config, F11 fullscreen, Esc quit, Ctrl+Q stop kiosk\n");
+        "      1-5 modes, 6 random, R reload config, F11 fullscreen, Esc quit, Ctrl+Q stop kiosk\n");
 }
 
 // "/s", "-S", "/c:1234", "/p 1234" -> mode letter and optional handle.

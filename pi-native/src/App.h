@@ -27,6 +27,7 @@
 
 namespace it {
 
+class ChristmasMode;
 class MazeMode;
 class VideoIndex;
 class VideoSource;
@@ -143,6 +144,7 @@ private:
     std::map<std::string, std::unique_ptr<Mode>> modes_;
     Mode* mode_ = nullptr;
     MazeMode* maze_ = nullptr;
+    ChristmasMode* christmas_ = nullptr;
 
     Ui ui_;
     FrameStats stats_;

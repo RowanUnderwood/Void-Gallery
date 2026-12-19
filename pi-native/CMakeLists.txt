@@ -228,6 +228,8 @@ add_library(itcore STATIC
   src/modes/GridMode.cpp
   src/modes/MazeGen.cpp
   src/modes/MazeMode.cpp
+  src/modes/ChristmasTreeGen.cpp
+  src/modes/ChristmasMode.cpp
   src/ui/Ui.cpp
   src/util/FrameStats.cpp
   src/util/FramePacer.cpp

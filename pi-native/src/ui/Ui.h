@@ -44,6 +44,7 @@ struct UiActions {
     bool nextMode = false;
     bool favoriteCurrent = false;
     bool uiScaleChanged = false;
+    bool regenerateTree = false;
 };
 
 struct PanelContext {

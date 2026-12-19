@@ -301,6 +301,188 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- Christmas tree & ornaments
+// Vertex layout: aPos, aNrm, aUv = (roughness, metallic), aColor = (sRGB albedo, materialCode).
+// materialCode: 0 = standard PBR, (0..0.48] = glitter sparkle, [0.5..0.95] = translucent glass/crystal,
+// >= 0.98 = HDR emissive (topper / glowing accents).
+inline const char* kTreeVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNrm;
+layout(location = 2) in vec2 aUv;
+layout(location = 3) in vec4 aColor;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uTime;
+uniform float uSway;
+out vec3 vWorld;
+out vec3 vLocal;
+out vec3 vNormal;
+out vec2 vMat;
+out vec4 vColor;
+out float vFogDepth;
+void main() {
+  vec3 pos = aPos;
+  if (uSway > 0.0) {
+    float r = length(pos.xz);
+    float phase = pos.y * 0.14 + pos.x * 0.09 + pos.z * 0.07;
+    float w = sin(uTime * 0.95 + phase) * uSway * clamp(r * 0.035, 0.0, 1.0);
+    pos.x += w;
+    pos.y += cos(uTime * 0.72 + phase * 1.3) * uSway * 0.35 * clamp(r * 0.035, 0.0, 1.0);
+  }
+  vec4 wPos = uModel * vec4(pos, 1.0);
+  vWorld = wPos.xyz;
+  vLocal = aPos;
+  vNormal = normalize(mat3(uModel) * aNrm);
+  vMat = aUv;
+  vColor = aColor;
+  vec4 mv = uView * wPos;
+  vFogDepth = -mv.z;
+  gl_Position = uProj * mv;
+}
+)";
+
+inline const char* kTreeFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON IT_GLSL_LIGHT_UBO R"(
+uniform vec3 uCamPos;
+uniform vec3 uAmbient;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform float uTime;
+uniform float uEmissiveScale;
+uniform int uHdrOut;
+in vec3 vWorld;
+in vec3 vLocal;
+in vec3 vNormal;
+in vec2 vMat;
+in vec4 vColor;
+in float vFogDepth;
+out vec4 fragColor;
+
+float hash3(vec3 p) {
+  p = fract(p * vec3(443.897, 441.423, 437.195));
+  p += dot(p, p.yzx + 19.19);
+  return fract((p.x + p.y) * p.z);
+}
+
+vec3 evalTreeGgx(vec3 n, vec3 v, vec3 L, vec3 albedo, float rough, float metal, vec3 F0, float ndv) {
+  float ndl = max(dot(n, L), 0.0);
+  if (ndl <= 0.0) return vec3(0.0);
+  vec3 h = normalize(L + v);
+  float ndh = max(dot(n, h), 0.0);
+  float vdh = max(dot(v, h), 0.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = a2 / max(PI * denom * denom, 1e-5);
+  float k = (rough + 1.0);
+  k = (k * k) * 0.125;
+  float gv = ndv / (ndv * (1.0 - k) + k);
+  float gl = ndl / (ndl * (1.0 - k) + k);
+  vec3 F = F0 + (1.0 - F0) * safePow(clamp(1.0 - vdh, 0.0, 1.0), 5.0);
+  vec3 spec = (D * gv * gl * F) / max(4.0 * ndv * ndl, 1e-4);
+  vec3 kd = (vec3(1.0) - F) * (1.0 - metal);
+  return (kd * albedo / PI + spec) * ndl;
+}
+
+void main() {
+  vec3 n = normalize(vNormal);
+  if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCamPos - vWorld);
+  float ndv = max(dot(n, v), 1e-4);
+
+  vec3 albedo = srgbToLin(vColor.rgb);
+  float rough = clamp(vMat.x, 0.05, 0.98);
+  float metal = clamp(vMat.y, 0.0, 1.0);
+  float code = vColor.a;
+
+  // Emissive topper / glowing star accents
+  if (code >= 0.96) {
+    float boost = (uHdrOut == 1 ? 3.8 : 1.15) * uEmissiveScale;
+    vec3 em = (uHdrOut == 1 ? albedo : vColor.rgb) * boost;
+    vec3 fc = uHdrOut == 1 ? uFogColor : linearToSrgb(uFogColor);
+    fragColor = vec4(applyFogColor(em, fc, uFogDensity, vFogDepth), 1.0);
+    return;
+  }
+
+  bool isGlass = (code >= 0.48 && code < 0.96);
+  float glitter = (code > 0.01 && code < 0.48) ? (code / 0.46) : 0.0;
+
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+  // Subtle hemisphere fill + warm core bounce so dark boughs & chrome baubles catch reflections.
+  vec3 envUp = vec3(0.10, 0.14, 0.24) + uAmbient * 0.45;
+  vec3 envDown = vec3(0.18, 0.12, 0.06) + uAmbient * 0.25;
+  vec3 hemi = mix(envDown, envUp, 0.5 + 0.5 * n.y);
+  vec3 col = albedo * (uAmbient + hemi * (1.0 - metal * 0.65)) / PI;
+
+  // Fake environment specular sheen for metallic baubles, bells, tinsel, and glass.
+  vec3 R = reflect(-v, n);
+  vec3 envSpec = mix(vec3(0.14, 0.10, 0.06), vec3(0.32, 0.36, 0.48), clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * safePow(1.0 - ndv, 4.0);
+  col += envSpec * Fenv * (0.25 + 0.95 * metal + (isGlass ? 0.85 : 0.0));
+
+#ifdef IT_DESKTOP_GL
+  int count = min(uLCounts.x, 20);
+  for (int i = 0; i < 20; ++i) {
+    if (i >= count) break;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
+    float d = sqrt(max(d2, 1e-8));
+    vec3 ldir = L / d;
+    vec3 rad = uLColorPow[i].rgb * distanceFalloff(d, pr.w);
+    col += rad * evalTreeGgx(n, v, ldir, albedo, rough, metal, F0, ndv);
+  }
+#else
+  int count = min(uLCounts.x, 8);
+  for (int i = 0; i < 8; ++i) {
+    if (i >= count) break;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
+    float d = sqrt(max(d2, 1e-8));
+    vec3 ldir = L / d;
+    float ndl = max(dot(n, ldir), 0.0);
+    if (ndl <= 0.0) continue;
+    vec3 rad = uLColorPow[i].rgb * distanceFalloff(d, pr.w);
+    col += rad * (albedo / PI) * (1.0 - metal * 0.7) * ndl;
+    vec3 h = normalize(ldir + v);
+    float shin = mix(128.0, 10.0, rough);
+    col += rad * ndl * safePow(max(dot(n, h), 0.0), shin) * (F0 * 2.5 + vec3(0.08)) / PI;
+  }
+#endif
+
+  // Animated view-dependent micro-glitter / tinsel sparkle (fine circular diamond flecks).
+  if (glitter > 0.01) {
+    vec3 gPos = vLocal * 22.0 + v * 1.1;
+    vec3 cell = floor(gPos);
+    vec3 f = fract(gPos) - 0.5;
+    float dotMask = smoothstep(0.42, 0.12, length(f));
+    float h1 = hash3(cell);
+    float h2 = hash3(cell + vec3(13.7, 7.1, 29.3));
+    float tw = 0.5 + 0.5 * sin(uTime * (2.5 + h2 * 5.5) + h1 * 40.0);
+    float spark = step(0.80, h1) * dotMask * safePow(tw, 3.0) * glitter;
+    col += mix(albedo, vec3(1.0, 0.96, 0.86), 0.7) * spark * (uHdrOut == 1 ? 3.8 : 1.5);
+  }
+
+  float alpha = 1.0;
+  if (isGlass) {
+    float fres = safePow(1.0 - ndv, 3.0);
+    float glassTint = (code - 0.48) / 0.47;  // 0 = crystal-clear snow globe dome, 1 = frosted crystal icicle
+    col = mix(col * 0.35, col, glassTint);
+    col += mix(vec3(0.75, 0.88, 1.0), albedo, 0.35) * fres * (0.45 + 0.45 * glassTint);
+    alpha = clamp(mix(0.04, 0.28, glassTint) + fres * mix(0.50, 0.64, glassTint), 0.03, 0.86);
+  }
+
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(col, uFogColor, uFogDensity, vFogDepth), alpha);
+  } else {
+    fragColor = vec4(applyFogColor(linearToSrgb(col), linearToSrgb(uFogColor), uFogDensity, vFogDepth), alpha);
+  }
+}
+)";
+
 // ----------------------------------------------------------------------------- particle
 // Instanced billboards (fx/Particles.cpp). Sparks and tracers stretch along their screen velocity.
 inline const char* kParticleVS = R"(#version 300 es

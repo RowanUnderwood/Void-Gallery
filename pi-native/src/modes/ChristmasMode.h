@@ -1,0 +1,102 @@
+#pragma once
+// Procedural decorated Christmas tree mode floating in the void with twinkling lights,
+// sculpted ornaments, floating wrapped presents, mini snow globes, framed photo keepsakes,
+// and an orbit / canopy-glide / interior-fly-through camera director.
+
+#include <random>
+#include <string>
+#include <vector>
+
+#include "fx/Particles.h"
+#include "modes/ChristmasTreeGen.h"
+#include "modes/Mode.h"
+
+namespace it {
+
+class ChristmasMode final : public Mode {
+public:
+    explicit ChristmasMode(ModeContext& ctx);
+    ~ChristmasMode() override = default;
+
+    const char* name() const override { return "Christmas"; }
+    void enter() override;
+    void exit() override;
+    void update(float dt, float time) override;
+    void render() override;
+    void renderOverlay() override;
+
+    size_t texturesNeeded() const override;
+    int preferredTextureEdge() const override { return 1024; }
+    bool busy() const override { return !built_; }
+    std::string status() const override;
+    bool usesMovingLights() const override { return false; }
+    float frameWarp() const override;
+
+    void requestNewTree();  // triggers smooth fade/warp into a freshly generated procedural tree
+
+private:
+    struct PhotoItem {
+        TreePhotoSlot slot;
+        TexRef tex;
+        float w = 5.0f;
+        float h = 5.0f;
+    };
+    struct GlobeFlake {
+        int slotIdx = 0;
+        glm::vec3 localPos{0.0f};
+        float phase = 0.0f;
+        float speed = 1.0f;
+        float radius = 1.0f;
+        float size = 0.14f;
+    };
+    enum class CamShot : uint8_t { Orbit, CanopyGlide, InteriorFly, LowAscent, Count };
+    enum class Regen : uint8_t { None, FadingOut, FadingIn };
+
+    void buildTree();
+    void clearTree();
+    void processSpawns();
+    void rebuildPhotoFrames();
+    void updateCamera(float dt);
+    void updateSnow(float dt);
+    void uploadTreeLights() const;
+    glm::mat4 presentMatrix(size_t i) const;
+    glm::mat4 photoMatrix(const PhotoItem& item) const;
+
+    std::mt19937 rng_;
+    GeneratedTree tree_;
+    bool built_ = false;
+
+    gl::Mesh foliageMesh_;
+    gl::Mesh ornamentsMesh_;
+    gl::Mesh glassMesh_;
+    gl::Mesh photoFramesMesh_;
+    std::vector<gl::Mesh> presentMeshes_;
+
+    std::vector<TreePhotoSlot> pendingSlots_;
+    std::vector<PhotoItem> photos_;
+    bool photoFramesDirty_ = false;
+
+    mutable gl::LightUbo ubo_;
+    fx::ParticleSystem lightParticles_;
+    fx::ParticleSystem snowParticles_;
+    std::vector<GlobeFlake> globeFlakes_;
+    float snowAcc_ = 0.0f;
+
+    // Camera director
+    CamShot shot_ = CamShot::Orbit;
+    float shotTime_ = 0.0f;
+    float shotDuration_ = 16.0f;
+    float camAngle_ = 0.0f;
+    int shotCorridor_ = 0;
+    glm::vec3 smoothPos_{0.0f, 0.0f, 110.0f};
+    glm::vec3 smoothLook_{0.0f, 4.0f, 0.0f};
+    bool camInitialized_ = false;
+
+    // Auto-regeneration timer
+    float time_ = 0.0f;
+    float treeAge_ = 0.0f;
+    Regen regen_ = Regen::None;
+    float fade_ = 0.0f;
+};
+
+}  // namespace it

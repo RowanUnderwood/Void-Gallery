@@ -37,6 +37,7 @@ bool Renderer::init() {
     ok &= maze.build("maze", shaders::kMazeVS, shaders::kMazeFS);
     ok &= unlit.build("unlit", shaders::kUnlitVS, shaders::kUnlitFS);
     ok &= prop.build("prop", shaders::kPropVS, shaders::kPropFS);
+    ok &= tree.build("tree", shaders::kTreeVS, shaders::kTreeFS);
     ok &= particle.build("particle", shaders::kParticleVS, shaders::kParticleFS);
     ok &= volumetric.build("volumetric", shaders::kVolumetricVS, shaders::kVolumetricFS);
     ok &= post.build("post", shaders::kPostVS, shaders::kPostFS);
@@ -48,6 +49,7 @@ bool Renderer::init() {
     card.bindBlock("LightBlock", 0);
     cardFx.bindBlock("LightBlock", 0);
     prop.bindBlock("LightBlock", 0);
+    tree.bindBlock("LightBlock", 0);
 
     present.use();
     present.set("uTex", 0);
