@@ -30,6 +30,7 @@ struct ModeContext {
     Camera& cam;
     MovingLights& lights;
     LivingFrames* living = nullptr;  // optional animated video clips (desktop + IT_VIDEO)
+    gl::SceneTarget* target = nullptr;  // scene FBO for mid-scene depth snapshot (volumetrics)
     glm::vec2 mouse{0.0f};      // NDC
     int screenW = 1920;
     int screenH = 1080;
@@ -80,14 +81,14 @@ protected:
     // Pictures the lights can bounce off / hit, refreshed once per update.
     virtual void collectFxTargets(std::vector<fx::Target>& out) const { out.clear(); }
     // Advances the moving lights (call at the end of update()).
-    void updateLights(float dt) {
+    void updateLights(float dt, float forwardSpeed = 0.0f) {
         collectFxTargets(fxTargets_);
         fx::Scene sc;
         sc.bounds = fxBounds();
         sc.targets = &fxTargets_;
         sc.camPos = ctx_.cam.pos;
         ctx_.lights.update(dt, s(), ctx_.cfg.globals.fx, sc, ctx_.accentColor, ctx_.cfg.globals.pi.dustMotes,
-                           ctx_.audioBeat);
+                           ctx_.audioBeat, forwardSpeed);
         // Rare picture hits: knock the picture spinning out of the scene, or burn it up.
         const auto& fx = ctx_.cfg.globals.fx;
         auto hits = ctx_.lights.effects().takeHits();

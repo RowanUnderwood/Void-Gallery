@@ -35,11 +35,12 @@ public:
         lights_.clear();
         shade_.clear();
         effects_.clear();
+        dust_.clear();
         pending_ = 0;
     }
     void update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene,
                 const glm::vec3& accentLinear = glm::vec3(0.6f, 0.7f, 0.9f), bool dustMotes = false,
-                float audioBeat = 0.0f);
+                float audioBeat = 0.0f, float forwardSpeed = 0.0f);
     // Uploads active lights (with intensity) into the shared LightBlock UBO once per frame.
     void uploadUbo(float intensity, uint64_t frameIndex, int maxEval = 0) const;
     // Draws the orbs, light models, volumetric cones, and particles.
@@ -96,6 +97,7 @@ private:
     uint64_t shadowFrame_ = UINT64_MAX;
     glm::mat4 modelMatrix(const Light& l) const;
     fx::Effects effects_;
+    fx::ParticleSystem dust_;
     mutable std::vector<gl::Mesh> meshes_;  // model meshes, uploaded on first draw
     int pending_ = 0;
     float impactTokens_ = 0.0f;  // lights still to spawn (setup() before the scene exists)

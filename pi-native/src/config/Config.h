@@ -120,7 +120,9 @@ struct PiSettings {
     std::string moodPreset = "custom"; // "museum" | "neon" | "cinema" | "chaos" | "classic" | "custom"
     bool adaptivePalette = true;       // image-driven ambient/fog/light accent tinting
     double adaptiveStrength = 0.35;    // 0..1
-    bool volumetricLights = true;      // translucent Fresnel spotlight cones
+    bool volumetricLights = true;      // volumetric raymarched / analytic spotlight cones
+    double volumetricIntensity = 1.0;  // 0..2 volumetric shaft brightness multiplier
+    int volumetricQuality = 2;         // 0 = fast analytic, 1 = raymarched, 2 = raymarched + shadowed god-rays
     bool dustMotes = true;             // atmospheric drifting dust specks catching light
     bool tunnelCurve = false;          // procedural wormhole spline bend in tunnel mode
     double tunnelCurveStrength = 0.5;  // 0..1
@@ -132,6 +134,7 @@ struct PiSettings {
 
     // UX, kiosk & screensaver
     bool showNowPlaying = false;       // subtle corner caption of the front-most image/video
+    double uiScale = 1.0;              // 0.75..1.50 user UI scale multiplier
     bool multiMonitorAll = false;      // Windows /s: render across secondary monitors too
     bool webRemote = false;            // embedded LAN HTTP remote control server
     int webRemotePort = 8080;

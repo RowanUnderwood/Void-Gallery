@@ -60,23 +60,31 @@ Geometry cardSlab(float thickness) {
 
 Geometry volumetricCone(int segments) {
     Geometry g;
-    // Slight non-zero apex radius avoids degenerate normals near the lens.
-    const float r0 = 0.04f;
-    for (int row = 0; row <= 1; ++row) {
-        const float z = static_cast<float>(row);
-        const float r = row == 0 ? r0 : 1.0f;
-        for (int i = 0; i <= segments; ++i) {
-            const float th = 2.0f * kPi * i / segments;
-            const float c = std::cos(th), s = std::sin(th);
-            // Outward normal perpendicular to cone slope (dr/dz = 1 - r0).
-            const glm::vec3 n = glm::normalize(glm::vec3(c, s, -(1.0f - r0)));
-            g.verts.push_back({{c * r, s * r, z}, n, {static_cast<float>(i) / segments, z}, {-s, c, 0, 1}});
-        }
+    // Watertight CCW outward-facing unit cone: apex at (0,0,0), base disk of radius 1 at z = 1.
+    // Used as a bounding volume for analytical ray-cone intersection & raymarching.
+    const uint32_t apex = 0;
+    g.verts.push_back({{0, 0, 0}, {0, 0, -1}, {0.5f, 0.0f}, {1, 0, 0, 1}});
+    for (int i = 0; i <= segments; ++i) {
+        const float th = 2.0f * kPi * i / segments;
+        const float c = std::cos(th), s = std::sin(th);
+        const glm::vec3 n = glm::normalize(glm::vec3(c, s, -1.0f));
+        g.verts.push_back({{c, s, 1.0f}, n, {static_cast<float>(i) / segments, 1.0f}, {-s, c, 0, 1}});
     }
-    const uint32_t stride = static_cast<uint32_t>(segments + 1);
     for (uint32_t i = 0; i < static_cast<uint32_t>(segments); ++i) {
-        const uint32_t a = i, b = i + 1, c = stride + i, d = stride + i + 1;
-        g.idx.insert(g.idx.end(), {a, c, b, b, c, d});
+        // Side wall: CCW outward = (apex, rim_{i+1}, rim_i)
+        g.idx.insert(g.idx.end(), {apex, 1 + i + 1, 1 + i});
+    }
+    // Base cap at z = 1 (facing +Z): CCW outward = (baseCenter, rim_i, rim_{i+1})
+    const uint32_t baseCenter = static_cast<uint32_t>(g.verts.size());
+    g.verts.push_back({{0, 0, 1.0f}, {0, 0, 1}, {0.5f, 0.5f}, {1, 0, 0, 1}});
+    const uint32_t baseRim = static_cast<uint32_t>(g.verts.size());
+    for (int i = 0; i <= segments; ++i) {
+        const float th = 2.0f * kPi * i / segments;
+        const float c = std::cos(th), s = std::sin(th);
+        g.verts.push_back({{c, s, 1.0f}, {0, 0, 1}, {0.5f + 0.5f * c, 0.5f + 0.5f * s}, {1, 0, 0, 1}});
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(segments); ++i) {
+        g.idx.insert(g.idx.end(), {baseCenter, baseRim + i, baseRim + i + 1});
     }
     return g;
 }

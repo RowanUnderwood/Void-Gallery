@@ -122,8 +122,17 @@ void CardBatch::draw(ModeContext& ctx) {
         glDepthMask(GL_FALSE);
         sh.set("uAlphaCut", 0.004f);
         for (const auto& it : blended_) drawItem(it);
-        glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
+        // Stamp opaque cores of alpha-cutout / burning cards into the depth buffer so foreground
+        // dust, sparks, and volumetric cones behind them are cleanly occluded.
+        if (opacity >= 0.95f) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_TRUE);
+            sh.set("uAlphaCut", 0.65f);
+            for (const auto& it : blended_) drawItem(it);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        }
+        glDepthMask(GL_TRUE);
     }
 
     if (frontTex) {

@@ -139,6 +139,9 @@ public:
     void bindOverlaySurface();
     // Captures the current resolved frame into a persistent texture for crossfade transitions.
     void captureSnapshot(int w, int h, GLuint srcFbo);
+    // Copies the active scene FBO's depth attachment into a separate readable texture so mid-scene
+    // passes (volumetric cones) can sample scene depth without a feedback loop. Returns 0 in direct mode.
+    GLuint snapshotDepth();
 
     GLuint sceneTexture() const { return colorTex_; }
     GLuint sceneDepthTexture() const { return depthTex_; }
@@ -165,6 +168,7 @@ private:
     int w_ = 0, h_ = 0, samples_ = 0;
     GLuint msFbo_ = 0, msColor_ = 0, msDepth_ = 0;
     GLuint fbo_ = 0, colorTex_ = 0, depthRb_ = 0, depthTex_ = 0;
+    GLuint depthCopyFbo_ = 0, depthCopyTex_ = 0;
     GLuint presentFbo_ = 0, presentTex_ = 0, presentDepth_ = 0;
     int pw_ = 0, ph_ = 0;
     GLuint snapFbo_ = 0, snapTex_ = 0;

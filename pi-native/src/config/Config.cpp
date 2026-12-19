@@ -83,6 +83,8 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "adaptivePalette", p.adaptivePalette);
     readField(j, "adaptiveStrength", p.adaptiveStrength);
     readField(j, "volumetricLights", p.volumetricLights);
+    readField(j, "volumetricIntensity", p.volumetricIntensity);
+    readField(j, "volumetricQuality", p.volumetricQuality);
     readField(j, "dustMotes", p.dustMotes);
     readField(j, "tunnelCurve", p.tunnelCurve);
     readField(j, "tunnelCurveStrength", p.tunnelCurveStrength);
@@ -92,6 +94,7 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "audioReactive", p.audioReactive);
     readField(j, "audioSensitivity", p.audioSensitivity);
     readField(j, "showNowPlaying", p.showNowPlaying);
+    readField(j, "uiScale", p.uiScale);
     readField(j, "multiMonitorAll", p.multiMonitorAll);
     readField(j, "webRemote", p.webRemote);
     readField(j, "webRemotePort", p.webRemotePort);
@@ -141,6 +144,8 @@ void writePi(json& j, const PiSettings& p) {
     j["adaptivePalette"] = p.adaptivePalette;
     j["adaptiveStrength"] = p.adaptiveStrength;
     j["volumetricLights"] = p.volumetricLights;
+    j["volumetricIntensity"] = p.volumetricIntensity;
+    j["volumetricQuality"] = p.volumetricQuality;
     j["dustMotes"] = p.dustMotes;
     j["tunnelCurve"] = p.tunnelCurve;
     j["tunnelCurveStrength"] = p.tunnelCurveStrength;
@@ -150,6 +155,7 @@ void writePi(json& j, const PiSettings& p) {
     j["audioReactive"] = p.audioReactive;
     j["audioSensitivity"] = p.audioSensitivity;
     j["showNowPlaying"] = p.showNowPlaying;
+    j["uiScale"] = p.uiScale;
     j["multiMonitorAll"] = p.multiMonitorAll;
     j["webRemote"] = p.webRemote;
     j["webRemotePort"] = p.webRemotePort;
@@ -277,6 +283,7 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         pi.softShadows = false;
         pi.cardBevel = false;
         pi.volumetricLights = quality;
+        pi.volumetricQuality = 0;
         pi.dustMotes = quality;
         pi.dofEnabled = false;
         for (auto& [mode, m] : c.modes) m.mazeShadowRes = 512;
@@ -309,15 +316,16 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         bool bloom;
         bool hdr;
         bool softShadows;
+        int volQuality;
     };
     // ultra = every quality setting at its maximum. Measured on the dev machine (RTX 5090, 3840x2160,
     // vsync off): worst GPU p99 1.4 ms per frame, and 4 ms with every content limit maxed + 3D SBS,
     // i.e. far above 60 fps. Lower presets are for weaker GPUs / integrated graphics.
     static const Preset presets[] = {
-        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter", 0, 0, 512, false, false, false},
-        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half", 4000, 0, 1024, true, true, true},
-        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half", 12000, 2, 1024, true, true, true},
-        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full", 32000, 4, 2048, true, true, true},
+        {"low", 0.75, 0, "off", 1024, 4, false, 1024, 4, "quarter", 0, 0, 512, false, false, false, 0},
+        {"medium", 1.0, 2, "nearest", 1024, 6, false, 1024, 8, "half", 4000, 0, 1024, true, true, true, 1},
+        {"high", 1.0, 4, "all", 2048, 8, true, 2048, 16, "half", 12000, 2, 1024, true, true, true, 2},
+        {"ultra", 2.0, 8, "all", 4096, 8, true, 4096, 16, "full", 32000, 4, 2048, true, true, true, 2},
     };
     for (const auto& p : presets) {
         if (name != p.name) continue;
@@ -330,6 +338,7 @@ bool applyQualityPreset(Config& c, const std::string& name) {
         pi.maxTextureEdge = p.textureEdge;
         pi.hdrPipeline = p.hdr;
         pi.softShadows = p.softShadows;
+        pi.volumetricQuality = p.volQuality;
         c.globals.quality = p.images;
         fx.emitters = p.particles > 0;
         if (p.particles > 0) fx.maxParticles = p.particles;
@@ -570,6 +579,9 @@ void Config::clampToPlatform() {
     pi.exposure = std::clamp(pi.exposure, 0.25, 3.0);
     pi.dofStrength = std::clamp(pi.dofStrength, 0.0, 1.0);
     pi.adaptiveStrength = std::clamp(pi.adaptiveStrength, 0.0, 1.0);
+    pi.volumetricIntensity = std::clamp(pi.volumetricIntensity, 0.0, 2.0);
+    pi.volumetricQuality = std::clamp(pi.volumetricQuality, 0, caps::kDesktop ? 2 : 1);
+    pi.uiScale = std::clamp(pi.uiScale, 0.75, 1.5);
     pi.tunnelCurveStrength = std::clamp(pi.tunnelCurveStrength, 0.0, 1.0);
     pi.audioSensitivity = std::clamp(pi.audioSensitivity, 0.0, 2.0);
     if (pi.randomTransition != "fade" && pi.randomTransition != "crossfade" && pi.randomTransition != "warp")

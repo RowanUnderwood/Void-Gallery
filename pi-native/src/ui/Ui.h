@@ -43,6 +43,7 @@ struct UiActions {
     bool togglePause = false;
     bool nextMode = false;
     bool favoriteCurrent = false;
+    bool uiScaleChanged = false;
 };
 
 struct PanelContext {
@@ -82,7 +83,9 @@ struct StatsInfo {
 
 class Ui {
 public:
-    bool init(SDL_Window* window, SDL_GLContext ctx, int minScreenDim, const char* glslVersion);
+    bool init(SDL_Window* window, SDL_GLContext ctx, int minScreenDim, const char* glslVersion,
+              float uiScale = 1.0f);
+    void applyScale(float uiScale);
     void shutdown();
     bool processEvent(const SDL_Event& e);  // true if ImGui wants the event
     bool wantsKeyboard() const;
@@ -104,6 +107,9 @@ public:
 
 private:
     bool initialized_ = false;
+    int minScreenDim_ = 1080;
+    float scale_ = 1.0f;
+    bool resetWindowSize_ = false;
     std::string toast_;
     double toastUntil_ = 0;
 };

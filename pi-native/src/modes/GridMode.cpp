@@ -125,7 +125,7 @@ void GridMode::update(float dt, float time) {
         if (layers_[i].z > 150.0f) recycle(i);
     }
     debris_.update(dt);
-    updateLights(dt);
+    updateLights(dt, static_cast<float>(s().cameraSpeed) * 100.0f);
 }
 
 // Lights fly through a box around the camera's current position (index.html used the tunnel radius

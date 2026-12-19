@@ -300,7 +300,9 @@ void SceneTarget::destroyScene() {
     if (colorTex_) glDeleteTextures(1, &colorTex_);
     if (depthRb_) glDeleteRenderbuffers(1, &depthRb_);
     if (depthTex_) glDeleteTextures(1, &depthTex_);
-    msFbo_ = msColor_ = msDepth_ = fbo_ = colorTex_ = depthRb_ = depthTex_ = 0;
+    if (depthCopyFbo_) glDeleteFramebuffers(1, &depthCopyFbo_);
+    if (depthCopyTex_) glDeleteTextures(1, &depthCopyTex_);
+    msFbo_ = msColor_ = msDepth_ = fbo_ = colorTex_ = depthRb_ = depthTex_ = depthCopyFbo_ = depthCopyTex_ = 0;
     w_ = h_ = samples_ = 0;
     hdr_ = false;
     hasDepthTex_ = false;
@@ -452,6 +454,32 @@ void SceneTarget::begin(int lw, int lh, float scale, int msaa, bool rotated, boo
     }
     glBindFramebuffer(GL_FRAMEBUFFER, samples_ > 0 ? msFbo_ : fbo_);
     glViewport(0, 0, w_, h_);
+}
+
+GLuint SceneTarget::snapshotDepth() {
+    if (direct_ || w_ <= 0 || h_ <= 0) return 0;
+    if (!depthCopyFbo_) {
+        depthCopyTex_ = makeDepthTexture(w_, h_);
+        glGenFramebuffers(1, &depthCopyFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, depthCopyFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthCopyTex_, 0);
+        const GLenum none = GL_NONE;
+        glDrawBuffers(1, &none);
+        glReadBuffer(GL_NONE);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glDeleteFramebuffers(1, &depthCopyFbo_);
+            glDeleteTextures(1, &depthCopyTex_);
+            depthCopyFbo_ = depthCopyTex_ = 0;
+            glBindFramebuffer(GL_FRAMEBUFFER, samples_ > 0 ? msFbo_ : fbo_);
+            return 0;
+        }
+    }
+    const GLuint activeFbo = samples_ > 0 ? msFbo_ : fbo_;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, activeFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, depthCopyFbo_);
+    glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, activeFbo);
+    return depthCopyTex_;
 }
 
 bool SceneTarget::resolveScene() {

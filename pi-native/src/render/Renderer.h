@@ -27,6 +27,23 @@ struct PostParams {
     glm::vec2 scale{1.0f};
 };
 
+struct VolumetricConeParams {
+    glm::vec3 origin{0.0f};
+    glm::vec3 dir{0, 0, 1};
+    float halfAngle = 0.4f;
+    float length = 100.0f;
+    glm::vec3 linearColor{1.0f};
+    float intensity = 0.08f;
+    float time = 0.0f;
+    float fogDensity = 0.0f;
+    int quality = 0;              // 0 = analytic, 1 = raymarched, 2 = raymarched + shadowed god-rays
+    GLuint sceneDepthTex = 0;     // optional non-attached depth snapshot for soft intersection
+    int targetW = 1, targetH = 1;
+    GLuint shadowTex = 0;         // optional sampler2DArrayShadow for god-rays
+    int shadowLayer = -1;
+    glm::mat4 shadowMat{1.0f};
+};
+
 struct Renderer {
     gl::Shader card;
     gl::Shader cardFx;     // card + Light FX spotlights / shadows (FX_SPOTS)
@@ -66,10 +83,8 @@ struct Renderer {
     // Draws `mesh` unlit with an sRGB colour (+fog). `emissiveBoost` amplifies HDR glow.
     void drawUnlit(const gl::Mesh& mesh, const glm::mat4& model, const Camera& cam, const glm::vec4& srgba,
                    float fogDensity, float emissiveBoost = 1.0f);
-    // Draws a translucent volumetric spotlight cone (apex at `origin`, pointing along `dir`).
-    void drawVolumetricCone(const glm::vec3& origin, const glm::vec3& dir, float halfAngle, float length,
-                            const glm::vec3& linearColor, float intensity, float time, const Camera& cam,
-                            float fogDensity);
+    // Draws a raymarched / analytical translucent volumetric spotlight cone.
+    void drawVolumetricCone(const VolumetricConeParams& p, const Camera& cam);
     // 2D overlay in pixels (origin top-left).
     void drawRect2D(float x, float y, float w, float h, const glm::vec4& srgba, int screenW, int screenH);
     void drawMesh2D(const gl::Mesh& mesh, const glm::mat4& model, const glm::vec4& srgba, int screenW, int screenH);

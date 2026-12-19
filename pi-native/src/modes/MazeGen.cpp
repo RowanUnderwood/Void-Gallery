@@ -65,7 +65,15 @@ bool MazeGrid::lineOfSight(float x0, float z0, float x1, float z1) const {
     for (int guard = 0; guard < 4 * (size_ + 2); ++guard) {
         if (wall(cz, cx)) return false;
         if (cx == ex && cz == ez) return true;
-        if (tMaxX < tMaxZ) {
+        // Grazing a cell corner diagonally: step cleanly across if either adjacent side is open.
+        if (std::abs(tMaxX - tMaxZ) < 1e-4f) {
+            if (tMaxX > 1.0f) return true;
+            if (wall(cz, cx + stepX) && wall(cz + stepZ, cx)) return false;
+            tMaxX += tDeltaX;
+            tMaxZ += tDeltaZ;
+            cx += stepX;
+            cz += stepZ;
+        } else if (tMaxX < tMaxZ) {
             if (tMaxX > 1.0f) return true;
             tMaxX += tDeltaX;
             cx += stepX;

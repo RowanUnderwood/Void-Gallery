@@ -144,7 +144,7 @@ void ParticleSystem::ensureGl() {
 }
 
 void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
-                          const glm::vec3& fogColor, bool hdrOut) {
+                          const glm::vec3& fogColor, bool hdrOut, const glm::vec2& bend, float nearFade) {
     if (ps_.empty() && transient_.empty()) return;
     ensureGl();
     alpha_.clear();
@@ -152,13 +152,18 @@ void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4
     auto emit = [&](const Particle& p) {
         if (p.delay > 0.0f) return;
         const float t = p.maxLife > 0.0f ? std::clamp(1.0f - p.life / p.maxLife, 0.0f, 1.0f) : 0.0f;
-        const glm::vec4 c = glm::mix(p.c0, p.c1, t);
+        glm::vec4 c = glm::mix(p.c0, p.c1, t);
+        if (p.fadeIn > 1e-4f && t < p.fadeIn) {
+            const float f = t / p.fadeIn;
+            c.a *= f * f * (3.0f - 2.0f * f);
+        }
         if (c.a <= 0.003f) return;
         auto& out = p.blend == Blend::Alpha ? alpha_ : add_;
         const float size = (p.size0 + (p.size1 - p.size0) * t) * (p.segment ? 1.0f : 1.4f);  // tuned on screen
+        const float boost = p.hdrBoost >= 0.0f ? p.hdrBoost : (p.segment ? 4.5f : 2.4f);
         const float v[kFloats] = {p.pos.x, p.pos.y, p.pos.z, size, c.r, c.g, c.b, c.a,
                                   p.vel.x, p.vel.y, p.vel.z, p.stretch, static_cast<float>(p.sprite),
-                                  p.segment ? 1.0f : 0.0f, 0, 0};
+                                  p.segment ? 1.0f : 0.0f, boost, 0};
         out.insert(out.end(), v, v + kFloats);
     };
     for (const auto& p : ps_) emit(p);
@@ -186,6 +191,8 @@ void ParticleSystem::draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4
     sh.set("uFogDensity", fogDensity);
     sh.set("uFogColor", fogColor);
     sh.set("uHdrOut", hdrOut ? 1 : 0);
+    sh.set("uBend", bend);
+    sh.set("uNearFade", nearFade);
     sh.set("uSprites", static_cast<float>(kSprites));
     sh.set("uTex", 0);
     glActiveTexture(GL_TEXTURE0);

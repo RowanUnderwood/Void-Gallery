@@ -217,7 +217,7 @@ void FloatingMode::update(float dt, float time) {
     for (auto& t : tasks_) t.pos.z = std::min(t.pos.z + speed * dt * 10.0f, 0.0f);
 
     debris_.update(dt);
-    updateLights(dt);
+    updateLights(dt, static_cast<float>(s().cameraSpeed) * 12.5f);
 }
 
 void FloatingMode::render() {

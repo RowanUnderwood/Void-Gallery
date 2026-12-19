@@ -47,8 +47,9 @@ public:
     void assign(LightActor& l, const FxSettings& fx) const;
     void update(float dt, std::vector<LightActor>& lights, const Scene& sc, const FxSettings& fx);
     void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
-              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false) {
-        particles_.draw(sh, view, proj, fogDensity, fogColor, hdrOut);
+              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false,
+              const glm::vec2& bend = glm::vec2(0.0f)) {
+        particles_.draw(sh, view, proj, fogDensity, fogColor, hdrOut, bend, 0.0f);
     }
     void clear();
 

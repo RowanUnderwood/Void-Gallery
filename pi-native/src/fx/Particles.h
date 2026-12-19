@@ -32,6 +32,8 @@ struct Particle {
     float gravity = 0.0f;  // world units / s^2 along +Y (negative falls)
     float stretch = 0.0f;  // stretch along the screen-space velocity (sparks, tracers)
     float delay = 0.0f;    // seconds before it appears (lightning re-strikes)
+    float fadeIn = 0.0f;   // fraction of lifetime (0..0.5) to fade alpha in smoothly from 0
+    float hdrBoost = -1.0f;  // < 0: default HDR emissive boost (2.4 / 4.5); >= 0: explicit multiplier
     bool segment = false;  // a line from pos to pos + vel with a sharp core, width size (lightning); does not move
     Sprite sprite = Sprite::Dot;
     Blend blend = Blend::Add;
@@ -50,7 +52,8 @@ public:
     void addTransient(const Particle& p);
     void update(float dt);
     void draw(gl::Shader& sh, const glm::mat4& view, const glm::mat4& proj, float fogDensity,
-              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false);
+              const glm::vec3& fogColor = glm::vec3(0.0f), bool hdrOut = false,
+              const glm::vec2& bend = glm::vec2(0.0f), float nearFade = 0.0f);
     void clear() {
         ps_.clear();
         transient_.clear();

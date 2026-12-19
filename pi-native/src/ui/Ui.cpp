@@ -140,22 +140,40 @@ bool isInSet(const std::string& name, const std::initializer_list<const char*>& 
 
 }  // namespace
 
-bool Ui::init(SDL_Window* window, SDL_GLContext ctx, int minScreenDim, const char* glslVersion) {
+bool Ui::init(SDL_Window* window, SDL_GLContext ctx, int minScreenDim, const char* glslVersion, float uiScale) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // kiosk: no imgui.ini next to the binary
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    applyModernTheme();
-    const float k = std::max(1.0f, minScreenDim / 720.0f);
-    ImGui::GetStyle().ScaleAllSizes(k);
-    // Rasterize a native-DPI TTF font so 4K monitors stay razor-sharp instead of stretching a 13 px bitmap.
-    if (loadNativeDpiFont(io, k)) io.FontGlobalScale = 1.0f;
-    else io.FontGlobalScale = k;
+    minScreenDim_ = std::max(480, minScreenDim);
     if (!ImGui_ImplSDL2_InitForOpenGL(window, ctx)) return false;
     if (!ImGui_ImplOpenGL3_Init(glslVersion)) return false;
     initialized_ = true;
+    applyScale(uiScale);
     return true;
+}
+
+void Ui::applyScale(float uiScale) {
+    if (!initialized_) return;
+    ImGuiIO& io = ImGui::GetIO();
+    // Desktop monitors are viewed up close like a PC monitor (~21 px font at 4K);
+    // Pi kiosks keep the larger living-room TV scale.
+    const float baseK = caps::kDesktop ? std::clamp(0.75f + (minScreenDim_ / 1080.0f) * 0.30f, 1.0f, 1.50f)
+                                       : std::max(1.0f, minScreenDim_ / 720.0f);
+    scale_ = std::clamp(baseK * std::clamp(uiScale, 0.75f, 1.50f), 0.75f, 3.0f);
+
+    ImGui::GetStyle() = ImGuiStyle();
+    applyModernTheme();
+    ImGui::GetStyle().ScaleAllSizes(scale_);
+
+    io.Fonts->Clear();
+    if (loadNativeDpiFont(io, scale_)) io.FontGlobalScale = 1.0f;
+    else io.FontGlobalScale = scale_;
+    io.Fonts->Build();
+    ImGui_ImplOpenGL3_DestroyFontsTexture();
+    ImGui_ImplOpenGL3_CreateFontsTexture();
+    resetWindowSize_ = true;
 }
 
 void Ui::shutdown() {
@@ -205,7 +223,7 @@ bool Ui::toastActive() const { return !toast_.empty() && SDL_GetTicks64() / 1000
 void Ui::drawToast() {
     if (!toastActive()) return;
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y - 54.0f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y - 44.0f * scale_), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.84f);
     ImGui::Begin("##toast", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
@@ -254,7 +272,7 @@ UiActions Ui::welcomeOverlay() {
 void Ui::nowPlayingOverlay(const std::string& label, bool paused) {
     if (label.empty() && !paused) return;
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(16.0f, ds.y - 16.0f), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowPos(ImVec2(14.0f * scale_, ds.y - 14.0f * scale_), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     ImGui::Begin("##nowplaying", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
@@ -279,7 +297,7 @@ void Ui::statsOverlay(const StatsInfo& s) {
     if (s.gpuMs > 0.0f) ImGui::Text("gpu %.2f ms   %s", s.gpuMs, s.hdrActive ? "HDR" : "SDR");
     else ImGui::Text("pipeline %s", s.hdrActive ? "HDR" : "SDR");
     ImGui::PlotLines("##ft", f.history(), static_cast<int>(f.count()), static_cast<int>(f.historyOffset()), nullptr,
-                     0.0f, 50.0f, ImVec2(360, 48));
+                     0.0f, 50.0f, ImVec2(280.0f * scale_, 42.0f * scale_));
     ImGui::Text("draws %d   render %dx%d   auto-quality L%d", s.drawCalls, s.renderW, s.renderH, s.autoQualityLevel);
     ImGui::Text("textures %zu (%zu MB)   ready %zu   loading %zu   images %zu", s.texturesResident, s.textureMB,
                 s.texturesReady, s.texturesInflight, s.sequenceSize);
@@ -303,8 +321,15 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
     const std::string& mode = cfg.activeMode;
 
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x - 18, 18), ImGuiCond_FirstUseEver, ImVec2(1, 0));
-    ImGui::SetNextWindowSize(ImVec2(std::clamp(ds.x * 0.36f, 380.0f, 760.0f), ds.y * 0.88f), ImGuiCond_FirstUseEver);
+    const float fontPx = ImGui::GetFontSize();
+    const float winW = std::clamp(fontPx * 29.0f, 440.0f, ds.x * 0.48f);
+    const float winH = std::min(ds.y * 0.88f, std::max(ds.y * 0.72f, fontPx * 36.0f));
+    const ImGuiCond sizeCond = resetWindowSize_ ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    resetWindowSize_ = false;
+    ImGui::SetNextWindowPos(ImVec2(ds.x - 16.0f * scale_, 16.0f * scale_), ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    ImGui::SetNextWindowSize(ImVec2(winW, winH), sizeCond);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(winW * 0.85f, ds.x * 0.45f), 280.0f),
+                                        ImVec2(ds.x * 0.85f, ds.y * 0.94f));
     const char* title = pc.configMode ? "Image Tunnel Screensaver Settings" : "Image Tunnel Settings  (H to hide)";
     if (!ImGui::Begin(title, pc.configMode ? nullptr : &settingsVisible)) {
         ImGui::End();
@@ -329,7 +354,8 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
     }
     ImGui::Separator();
 
-    ImGui::PushItemWidth(-ImGui::GetFontSize() * 11.5f);
+    const float availW = ImGui::GetContentRegionAvail().x;
+    ImGui::PushItemWidth(std::max(140.0f, availW * 0.46f));
 
     if (ImGui::BeginTabBar("##settings_tabs")) {
         // ===================================================================== MODE & SCENE
@@ -403,9 +429,10 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                 else comboStr("Regen Transition", pi.regenTransition, {"fade", "warp", "cut"});
 
                 // Material pickers with live texture swatches.
+                const float sw = std::round(18.0f * scale_);
                 auto materialRow = [&](const char* label, std::string& val, GLuint tex) {
                     if (tex) {
-                        ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(tex)), ImVec2(24, 24));
+                        ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(tex)), ImVec2(sw, sw));
                         ImGui::SameLine();
                     }
                     a.materialsChanged |= comboStr(label, val, g.availableTextures);
@@ -508,6 +535,18 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             ImGui::Checkbox("Volumetric Light Shafts", &pi.volumetricLights);
             ImGui::SameLine();
             ImGui::Checkbox("Dust Motes", &pi.dustMotes);
+            if (pi.volumetricLights) {
+                sliderD("Volumetric Intensity", pi.volumetricIntensity, 0.0, 2.0, "%.2f");
+                if (caps::kDesktop) {
+                    const char* vqLabels[] = {"Fast (Analytic)", "Medium (Raymarched)", "High (God-Rays)"};
+                    int vq = std::clamp(pi.volumetricQuality, 0, 2);
+                    if (ImGui::Combo("Volumetric Quality", &vq, vqLabels, 3)) pi.volumetricQuality = vq;
+                } else {
+                    const char* vqLabels[] = {"Fast (Analytic)", "Medium (Raymarched)"};
+                    int vq = std::clamp(pi.volumetricQuality, 0, 1);
+                    if (ImGui::Combo("Volumetric Quality", &vq, vqLabels, 2)) pi.volumetricQuality = vq;
+                }
+            }
             if (ImGui::Checkbox("Audio Reactive Pulse", &pi.audioReactive)) a.audioChanged = true;
             if (pi.audioReactive) sliderD("Audio Sensitivity", pi.audioSensitivity, 0.0, 2.0, "%.2f");
 
@@ -664,6 +703,7 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
         if (ImGui::BeginTabItem("System")) {
             ImGui::Checkbox("Show Performance (P)", &g.showStats);
             ImGui::Checkbox("Show Now Playing Caption (I)", &pi.showNowPlaying);
+            if (sliderDFinish("UI Scale", pi.uiScale, 0.75, 1.50, "%.2f")) a.uiScaleChanged = true;
             if (caps::kDesktop) {
                 ImGui::Checkbox("3D SBS Mode", &g.useStereo);
                 if (g.useStereo) {

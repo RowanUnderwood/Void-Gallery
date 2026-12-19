@@ -17,12 +17,14 @@ constexpr float kEyeHeight = kMazeCell * 0.6f;
 constexpr float kPaintingY = kMazeCell * 1.5f * 0.5f;
 constexpr float kSpotRange = 70.0f;
 constexpr float kSpotPenumbra = 0.4f;
-constexpr float kLightRadius = 120.0f;   // paintings further than this never get a spotlight
+constexpr float kLightOnRadius = 115.0f;   // horizontal XZ distance to activate a spotlight
+constexpr float kLightOffRadius = 135.0f;  // hysteresis radius before deactivating an active spotlight
 constexpr float kExitRadius = 200.0f;
 constexpr float kExitIntensity = 2000.0f;
 constexpr float kExitRange = 150.0f;
 constexpr float kFadeTime = 0.45f;
-constexpr float kSpotFadeTime = 0.2f;
+constexpr float kSpotFadeIn = 0.55f;       // gallery dimmer fade-in seconds
+constexpr float kSpotFadeOut = 0.65f;      // gallery dimmer fade-out seconds
 
 void dirDelta(char d, int& dr, int& dc) {
     switch (d) {
@@ -208,12 +210,15 @@ void MazeMode::clearMaze() {
     floor_.release();
     ceiling_.release();
     frames_.release();
+    fixtures_.release();
     mapWalls_.release();
     paintings_.clear();
     tasks_.clear();
+    fixturesSpotHeight_ = -1.0f;
     for (auto& sp : spots_) {
         sp.painting = -1;
         sp.level = 0.0f;
+        sp.wanted = false;
     }
     exitVisible_ = false;
     invalidateShadowCache();
@@ -345,16 +350,33 @@ void MazeMode::processSpawns() {
 }
 
 void MazeMode::rebuildFrames() {
-    // Two-tier stepped museum molding baked into one static mesh (1 draw call total).
+    // Two-tier stepped museum molding + ceiling-mounted track spotlight fixtures baked into
+    // static meshes (1 draw call each) so every fixture is physically present before its light turns on.
     prim::Geometry g;
+    prim::Geometry fix;
+    const glm::mat4 cylToZ = glm::rotate(glm::mat4(1.0f), kPi / 2, {1, 0, 0});
+    const prim::Geometry canGeo = prim::cylinder(0.8f, 2.0f, 14);
+    const prim::Geometry canopyGeo = prim::cylinder(0.95f, 0.22f, 12);
     for (const auto& p : paintings_) {
         const glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), p.pos), p.rotY, {0, 1, 0});
         // Outer dark wood surround
         g.append(prim::box({p.w + 1.4f, p.h + 1.4f, 0.72f}, true), xf);
         // Slightly raised inner beveled lip
         g.append(prim::box({p.w + 0.65f, p.h + 0.65f, 0.86f}, true), xf);
+
+        // Ceiling-mounted spotlight fixture: canopy plate, vertical mounting stem, and aimed housing can.
+        const glm::vec3 sPos = spotPosition(p);
+        const glm::mat4 basis = lookAtBasis(sPos, p.pos);
+        fix.append(canGeo, basis * cylToZ);
+        fix.append(canopyGeo, glm::translate(glm::mat4(1.0f), {sPos.x, kWallHeight - 0.11f, sPos.z}));
+        const float stemBot = sPos.y + 0.35f;
+        const float stemH = std::max(0.25f, kWallHeight - stemBot);
+        fix.append(prim::cylinder(0.15f, stemH, 8),
+                   glm::translate(glm::mat4(1.0f), {sPos.x, stemBot + stemH * 0.5f, sPos.z}));
     }
     frames_.upload(g.verts, g.idx, GL_TRIANGLES, true);
+    fixtures_.upload(fix.verts, fix.idx, GL_TRIANGLES, true);
+    fixturesSpotHeight_ = static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight);
     framesDirty_ = false;
     invalidateShadowCache();
 }
@@ -491,52 +513,92 @@ glm::vec3 MazeMode::exitPosition() const { return cellToWorld(exitRow_, exitCol_
 
 void MazeMode::updateSpots(float dt) {
     const glm::vec3 cam = ctx_.cam.pos;
-    struct Cand { float d; int i; };
+    const glm::vec3 fwd3 = ctx_.cam.forward();
+    glm::vec2 fwdXZ(fwd3.x, fwd3.z);
+    const float fwdLen = glm::length(fwdXZ);
+    if (fwdLen > 1e-4f) fwdXZ /= fwdLen;
+    else fwdXZ = glm::vec2(0.0f, -1.0f);
+
+    auto activeIndex = [&](int pi) -> int {
+        for (int i = 0; i < static_cast<int>(spots_.size()); ++i)
+            if (spots_[i].painting == pi) return i;
+        return -1;
+    };
+
+    struct Cand { float score; int i; };
     std::vector<Cand> cands;
     cands.reserve(32);
     for (int i = 0; i < static_cast<int>(paintings_.size()); ++i) {
         const Painting& p = paintings_[i];
-        const float d = glm::distance(cam, p.pos);
-        if (d > kLightRadius) continue;
-        const glm::vec3 probe = p.pos + p.normal * 0.5f;
-        if (!grid_.lineOfSight(cam.x, cam.z, probe.x, probe.z)) continue;
-        cands.push_back({d, i});
+        const int slot = activeIndex(i);
+        const bool wasActive = slot >= 0 && spots_[slot].wanted;
+        // Use horizontal XZ distance (immune to head-bob Y oscillation) with on/off hysteresis.
+        const glm::vec2 toXZ(p.pos.x - cam.x, p.pos.z - cam.z);
+        const float dXZ = glm::length(toXZ);
+        const float maxR = wasActive ? kLightOffRadius : kLightOnRadius;
+        if (dXZ > maxR) continue;
+        // Robust LOS: probe comfortably inside the open corridor OR at the overhead fixture position.
+        const glm::vec3 probe = p.pos + p.normal * 2.5f;
+        const glm::vec3 fixture = spotPosition(p);
+        if (!grid_.lineOfSight(cam.x, cam.z, probe.x, probe.z) &&
+            !grid_.lineOfSight(cam.x, cam.z, fixture.x, fixture.z))
+            continue;
+        // Prioritize paintings ahead of the camera and give active spots stickiness to prevent slot thrashing.
+        const float ahead = dXZ > 1e-3f ? glm::dot(toXZ / dXZ, fwdXZ) : 1.0f;
+        float score = dXZ;
+        if (ahead < -0.15f) score += 35.0f;
+        if (wasActive) score -= 20.0f;
+        cands.push_back({score, i});
     }
     const size_t keep = std::min(cands.size(), spots_.size());
     std::partial_sort(cands.begin(), cands.begin() + keep, cands.end(),
-                      [](const Cand& a, const Cand& b) { return a.d < b.d; });
-    auto wanted = [&](int painting) {
-        for (size_t k = 0; k < keep; ++k)
-            if (cands[k].i == painting) return true;
-        return false;
-    };
-    for (auto& sp : spots_)
-        if (sp.painting >= 0 && !wanted(sp.painting)) {
-            sp.painting = -1;
-            sp.level = 0.0f;
-        }
+                      [](const Cand& a, const Cand& b) { return a.score < b.score; });
+
+    for (auto& sp : spots_) sp.wanted = false;
+    for (size_t k = 0; k < keep; ++k) {
+        const int idx = activeIndex(cands[k].i);
+        if (idx >= 0) spots_[idx].wanted = true;
+    }
     for (size_t k = 0; k < keep; ++k) {
         const int pi = cands[k].i;
-        bool assigned = false;
-        for (const auto& sp : spots_) assigned |= sp.painting == pi;
-        if (assigned) continue;
-        for (auto& sp : spots_)
-            if (sp.painting < 0) {
-                sp.painting = pi;
-                sp.level = 0.0f;
-                if (ctx_.cfg.cur().lightColorMode == "adaptive") {
-                    const glm::vec3 ac = glm::pow(glm::clamp(paintings_[pi].tex->avgColor, glm::vec3(0.05f), glm::vec3(1.0f)),
-                                                  glm::vec3(1.0f / 2.2f));
-                    sp.srgb = glm::mix(hexColor(0xfff5e0), ac, 0.5f);
-                }
+        if (activeIndex(pi) >= 0) continue;
+        // Prefer an empty slot; otherwise reuse the dimmest fading-out slot.
+        int target = -1;
+        float lowest = 2.0f;
+        for (int i = 0; i < static_cast<int>(spots_.size()); ++i) {
+            if (spots_[i].painting < 0) {
+                target = i;
                 break;
             }
+            if (!spots_[i].wanted && spots_[i].level < lowest) {
+                lowest = spots_[i].level;
+                target = i;
+            }
+        }
+        if (target >= 0) {
+            auto& sp = spots_[target];
+            sp.painting = pi;
+            sp.wanted = true;
+            sp.level = 0.0f;
+            if (ctx_.cfg.cur().lightColorMode == "adaptive") {
+                const glm::vec3 ac = glm::pow(glm::clamp(paintings_[pi].tex->avgColor, glm::vec3(0.05f), glm::vec3(1.0f)),
+                                              glm::vec3(1.0f / 2.2f));
+                sp.srgb = glm::mix(hexColor(0xfff5e0), ac, 0.5f);
+            }
+        }
     }
-    for (auto& sp : spots_)
-        if (sp.painting >= 0) sp.level = std::min(1.0f, sp.level + dt / kSpotFadeTime);
+    for (auto& sp : spots_) {
+        if (sp.painting < 0) continue;
+        if (sp.wanted) {
+            sp.level = std::min(1.0f, sp.level + dt / kSpotFadeIn);
+        } else {
+            sp.level = std::max(0.0f, sp.level - dt / kSpotFadeOut);
+            if (sp.level <= 0.0f) sp.painting = -1;
+        }
+    }
 
     glm::vec3 ep = exitPosition();
-    const float de = glm::distance(cam, ep);
+    const float de = glm::length(glm::vec2(ep.x - cam.x, ep.z - cam.z));
     exitVisible_ = de <= kExitRadius && grid_.lineOfSight(cam.x, cam.z, ep.x, ep.z);
 }
 
@@ -545,29 +607,51 @@ void MazeMode::updateDust(float dt) {
         if (dust_.count() > 0) dust_.clear();
         return;
     }
-    dust_.setCapacity(caps::kDesktop ? 260 : 90);
+    dust_.setCapacity(caps::kDesktop ? 280 : 90);
     dust_.update(dt);
-    dustAcc_ += (caps::kDesktop ? 24.0f : 10.0f) * dt;
+    dustAcc_ += (caps::kDesktop ? 32.0f : 12.0f) * dt;
+    const float spotAngle = static_cast<float>(ctx_.cfg.cur().mazeSpotlightAngle);
+    const float maxBeamLen =
+        std::min(kSpotRange * 0.55f, static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight) * 2.4f + 8.0f);
     while (dustAcc_ >= 1.0f) {
         dustAcc_ -= 1.0f;
-        // Spawn dust motes inside the pools of active spotlight cones so they shimmer in the beams.
+        // Spawn fine dust motes strictly inside the active spotlight cones.
         int active[caps::kMaxSpots];
         int na = 0;
         for (int i = 0; i < static_cast<int>(spots_.size()); ++i)
-            if (spots_[i].painting >= 0 && spots_[i].level > 0.2f) active[na++] = i;
+            if (spots_[i].painting >= 0 && spots_[i].level > 0.25f) active[na++] = i;
         if (na == 0) break;
         const Spot& sp = spots_[active[static_cast<int>(frand() * na) % na]];
         const Painting& p = paintings_[sp.painting];
         if (auto* q = dust_.spawn()) {
-            const glm::vec3 top = spotPosition(p);
-            const float t = 0.15f + frand() * 0.8f;
-            q->pos = glm::mix(top, p.pos, t) +
-                     glm::vec3((frand() - 0.5f) * 6.0f, (frand() - 0.5f) * 4.0f, (frand() - 0.5f) * 6.0f);
-            q->vel = glm::vec3((frand() - 0.5f) * 0.6f, 0.25f + frand() * 0.55f, (frand() - 0.5f) * 0.6f);
-            q->life = q->maxLife = 3.5f + frand() * 3.0f;
-            q->size0 = 0.22f + frand() * 0.16f;
-            q->size1 = 0.06f;
-            q->c0 = glm::vec4(sp.srgb, 0.32f);
+            const glm::vec3 sPos = spotPosition(p);
+            const glm::vec3 sDir = glm::normalize(p.pos - sPos);
+            const glm::vec3 apex = sPos + sDir * 1.15f;
+            glm::vec3 upRef(0, 1, 0);
+            if (std::abs(glm::dot(sDir, upRef)) > 0.98f) upRef = glm::vec3(1, 0, 0);
+            const glm::vec3 uAxis = glm::normalize(glm::cross(upRef, sDir));
+            const glm::vec3 vAxis = glm::cross(sDir, uAxis);
+            // Distance from lens apex to the wall plane along the beam axis.
+            const float denom = std::max(glm::dot(sDir, -p.normal), 0.25f);
+            const float toWall = glm::dot(p.pos - apex, -p.normal) / denom;
+            const float span = std::clamp(toWall - 1.2f, 2.5f, maxBeamLen);
+            const float dist = 1.0f + std::sqrt(frand()) * std::max(0.5f, span - 1.0f);
+            const float rMax = dist * std::tan(std::clamp(spotAngle * 0.66f, 0.06f, 1.1f));
+            const float rad = std::sqrt(frand()) * rMax;
+            const float th = frand() * 2.0f * kPi;
+            glm::vec3 pos = apex + sDir * dist + (uAxis * std::cos(th) + vAxis * std::sin(th)) * rad;
+            // Ensure the mote stays strictly in front of the wall surface.
+            const float wallDist = glm::dot(pos - p.pos, p.normal);
+            if (wallDist < 0.7f) pos += p.normal * (0.7f - wallDist);
+            q->pos = pos;
+            q->vel = glm::vec3((frand() - 0.5f) * 0.32f, 0.06f + frand() * 0.16f, (frand() - 0.5f) * 0.32f);
+            q->life = q->maxLife = 2.6f + frand() * 2.4f;
+            q->fadeIn = 0.25f;
+            q->hdrBoost = 0.72f;  // keep fine specks sharp without HDR bloom blow-out
+            q->size0 = 0.048f + frand() * 0.052f;
+            q->size1 = 0.025f;
+            const float alpha = (0.30f + frand() * 0.22f) * smoothstep01(sp.level);
+            q->c0 = glm::vec4(sp.srgb, alpha);
             q->c1 = glm::vec4(sp.srgb, 0.0f);
             q->sprite = fx::Sprite::Dot;
             q->blend = fx::Blend::Add;
@@ -636,7 +720,8 @@ void MazeMode::update(float dt, float time) {
     time_ = time;
     if (!built_) return;
     processSpawns();
-    if (framesDirty_) rebuildFrames();
+    if (framesDirty_ || std::abs(fixturesSpotHeight_ - static_cast<float>(ctx_.cfg.cur().mazeSpotlightHeight)) > 1e-3f)
+        rebuildFrames();
 
     if (regen_ == Regen::FadingOut) {
         fade_ += dt / kFadeTime;
@@ -680,12 +765,13 @@ void MazeMode::render() {
     const int maxSpots = std::min<int>(spots_.size(), std::max(1, ctx_.maxLightsPerDraw));
     for (int si = 0; si < static_cast<int>(spots_.size()); ++si) {
         const auto& sp = spots_[si];
-        if (sp.painting < 0 || nSpots >= maxSpots) continue;
+        if (sp.painting < 0 || sp.level <= 0.001f || nSpots >= maxSpots) continue;
         const Painting& p = paintings_[sp.painting];
+        const float eased = smoothstep01(sp.level);
         sPos[nSpots] = spotPosition(p);
         sDir[nSpots] = glm::normalize(p.pos - sPos[nSpots]);
         sLinearBase[nSpots] = srgbToLinear(sp.srgb);
-        sCol[nSpots] = sLinearBase[nSpots] * intensity * sp.level;
+        sCol[nSpots] = sLinearBase[nSpots] * intensity * eased;
         sCos[nSpots] = std::cos(angle);
         sPen[nSpots] = std::cos(angle * (1.0f - kSpotPenumbra));
         sRange[nSpots] = kSpotRange;
@@ -762,8 +848,9 @@ void MazeMode::render() {
         floor_.draw();
         ceiling_.draw();
         frames_.draw();
+        fixtures_.draw();
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        ctx_.gfx.drawCalls += 4;
+        ctx_.gfx.drawCalls += 5;
     }
     glDepthMask(GL_FALSE);
 
@@ -848,7 +935,13 @@ void MazeMode::render() {
     sh.set("uSpecular", 0.34f);
     sh.set("uMetallic", 0.22f);
     frames_.draw();
-    ctx_.gfx.drawCalls += 4;
+    // Ceiling-mounted track spotlight fixtures (always present for every painting, brushed satin pewter
+    // so fixtures remain visibly silhouetted against the ceiling before their spotlight fades on).
+    sh.set("uTint", srgbToLinear(hexColor(0x525866)));
+    sh.set("uSpecular", 0.55f);
+    sh.set("uMetallic", 0.42f);
+    fixtures_.draw();
+    ctx_.gfx.drawCalls += 5;
     glDepthMask(GL_TRUE);
 
     // Paintings: frustum + backface culled, subtle satin gallery canvas sheen.
@@ -903,32 +996,58 @@ void MazeMode::render() {
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    // Spotlight housings and glowing lenses.
+    // Lit spotlight lenses (smoothly ramping from dark glass to HDR emissive glow).
     glDisable(GL_CULL_FACE);
     const glm::mat4 cylToZ = glm::rotate(glm::mat4(1.0f), kPi / 2, {1, 0, 0});
     for (int i = 0; i < nSpots; ++i) {
+        const float eased = smoothstep01(spots_[sSlot[i]].level);
+        if (eased <= 0.005f) continue;
         const glm::mat4 basis = lookAtBasis(sPos[i], sPos[i] + sDir[i]);
-        ctx_.gfx.drawUnlit(ctx_.gfx.housing, basis * cylToZ, cam, glm::vec4(hexColor(0x222222), 1.0f), fog, 1.0f);
-        const glm::vec3 lensCol = glm::min(sCol[i] / std::max(intensity, 1.0f), glm::vec3(1.0f));
-        ctx_.gfx.drawUnlit(ctx_.gfx.lens, glm::translate(basis, {0, 0, 1.0f}) * cylToZ, cam,
-                           glm::vec4(glm::pow(lensCol, glm::vec3(1.0f / 2.2f)), 1.0f), fog, 3.2f);
+        const glm::vec3 lensSrgb = glm::mix(hexColor(0x16181e), spots_[sSlot[i]].srgb, eased);
+        ctx_.gfx.drawUnlit(ctx_.gfx.lens, glm::translate(basis, {0, 0, 1.03f}) * cylToZ, cam,
+                           glm::vec4(lensSrgb, 1.0f), fog, 1.0f + 2.4f * eased);
     }
 
-    // Translucent volumetric spotlight shafts + drifting dust motes.
-    if (pi.volumetricLights && nSpots > 0) {
+    // Shadowed raymarched volumetric spotlight shafts + cone-aligned drifting dust motes.
+    const float volScale = static_cast<float>(pi.volumetricIntensity);
+    if (pi.volumetricLights && volScale > 0.001f && nSpots > 0) {
+        const GLuint depthTex = ctx_.target ? ctx_.target->snapshotDepth() : 0;
+        const int tw = ctx_.target ? ctx_.target->width() : ctx_.screenW;
+        const int th = ctx_.target ? ctx_.target->height() : ctx_.screenH;
+        const int qual = pi.volumetricQuality;
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
         glDepthMask(GL_FALSE);
         for (int i = 0; i < nSpots; ++i) {
+            const float eased = smoothstep01(spots_[sSlot[i]].level);
+            if (eased <= 0.005f) continue;
             const float beamLen = std::min(kSpotRange * 0.55f, static_cast<float>(m.mazeSpotlightHeight) * 2.4f + 8.0f);
-            ctx_.gfx.drawVolumetricCone(sPos[i] + sDir[i] * 0.8f, sDir[i], angle * 0.82f, beamLen, sLinearBase[i],
-                                        0.045f * spots_[sSlot[i]].level * audioGain, time_, cam, fog);
+            VolumetricConeParams vp;
+            vp.origin = sPos[i] + sDir[i] * 0.95f;
+            vp.dir = sDir[i];
+            vp.halfAngle = angle * 0.80f;
+            vp.length = beamLen;
+            vp.linearColor = sLinearBase[i];
+            vp.intensity = 0.068f * volScale * eased * audioGain;
+            vp.time = time_;
+            vp.fogDensity = fog;
+            vp.quality = qual;
+            vp.sceneDepthTex = depthTex;
+            vp.targetW = tw;
+            vp.targetH = th;
+            if (spotShadow_[i] >= 0 && anyShadow) {
+                vp.shadowTex = shadowTex_;
+                vp.shadowLayer = spotShadow_[i];
+                vp.shadowMat = shadowMats_[i];
+            }
+            ctx_.gfx.drawVolumetricCone(vp, cam);
         }
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
     if (pi.dustMotes && dust_.count() > 0) {
-        dust_.draw(ctx_.gfx.particle, cam.view(), cam.proj(), fog, ctx_.gfx.fogColor, ctx_.gfx.hdrOut);
+        dust_.draw(ctx_.gfx.particle, cam.view(), cam.proj(), fog, ctx_.gfx.fogColor, ctx_.gfx.hdrOut,
+                   glm::vec2(0.0f), 2.5f);
     }
 
     // Exit crystal (bright HDR cyan beacon).

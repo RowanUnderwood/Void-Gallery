@@ -105,7 +105,8 @@ int App::run(const AppOptions& opts) {
         return 1;
     }
     target_ = std::make_unique<gl::SceneTarget>();
-    if (!ui_.init(window_, gl_, std::min(screenW_, screenH_), caps::kDesktop ? "#version 330" : "#version 300 es")) {
+    if (!ui_.init(window_, gl_, std::min(screenW_, screenH_), caps::kDesktop ? "#version 330" : "#version 300 es",
+                  static_cast<float>(cfg_.globals.pi.uiScale))) {
         std::fprintf(stderr, "[app] ImGui init failed\n");
         shutdown();
         return 1;
@@ -118,6 +119,7 @@ int App::run(const AppOptions& opts) {
     living_ = std::make_unique<LivingFrames>();
     ctx_.reset(new ModeContext{cfg_, *streamer_, *loader_, source_, *gfx_, cam_, lights_});
     ctx_->living = living_.get();
+    ctx_->target = target_.get();
     modes_["floating"] = std::make_unique<FloatingMode>(*ctx_);
     modes_["tunnel"] = std::make_unique<TunnelMode>(*ctx_);
     modes_["grid"] = std::make_unique<GridMode>(*ctx_);
@@ -718,6 +720,7 @@ void App::applyActions(const UiActions& a) {
         paused_ = !paused_;
         ui_.toast(paused_ ? "Paused" : "Resumed", 1.5f);
     }
+    if (a.uiScaleChanged) ui_.applyScale(static_cast<float>(cfg_.globals.pi.uiScale));
     if (a.nextMode) triggerNextMode();
     if (a.favoriteCurrent) favoriteCurrent();
     if (a.sourceChanged) {

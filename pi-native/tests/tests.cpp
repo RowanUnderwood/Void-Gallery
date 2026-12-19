@@ -562,13 +562,18 @@ static void testNewConfigAndMoods() {
 
     c.globals.pi.maxTextureEdge = 4096;
     c.globals.pi.textureMemoryMB = 8192;
+    c.globals.pi.volumetricIntensity = 1.45;
+    c.globals.pi.volumetricQuality = 2;
+    c.globals.pi.uiScale = 1.15;
     c.clampToPlatform();
     if (caps::kDesktop) {
         CHECK(c.globals.pi.maxTextureEdge == 4096);
         CHECK(c.globals.pi.textureMemoryMB == 8192);
+        CHECK(c.globals.pi.volumetricQuality == 2);
     } else {
         CHECK(c.globals.pi.maxTextureEdge == 2048);
         CHECK(c.globals.pi.textureMemoryMB == 2048);
+        CHECK(c.globals.pi.volumetricQuality == 1);
     }
     const json j = c.toJson();
     Config c2;
@@ -576,6 +581,8 @@ static void testNewConfigAndMoods() {
     CHECK(c2.globals.pi.moodPreset == "neon");
     CHECK(c2.globals.pi.tunnelCurve);
     CHECK(c2.globals.pi.toneMap == "agx");
+    CHECK(std::abs(c2.globals.pi.volumetricIntensity - 1.45) < 1e-6);
+    CHECK(std::abs(c2.globals.pi.uiScale - 1.15) < 1e-6);
 }
 
 int main() {

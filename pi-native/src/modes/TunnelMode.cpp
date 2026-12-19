@@ -165,7 +165,7 @@ void TunnelMode::update(float dt, float time) {
     }
 
     debris_.update(dt);
-    updateLights(dt);
+    updateLights(dt, static_cast<float>(s().cameraSpeed) * 30.0f);
 }
 
 void TunnelMode::render() {
@@ -191,8 +191,8 @@ void TunnelMode::render() {
     }
     debris_.addTo(batch_, view, opacity);
     batch_.draw(ctx_);
-    ctx_.gfx.tunnelBend = glm::vec2(0.0f);
     ctx_.lights.draw(ctx_);
+    ctx_.gfx.tunnelBend = glm::vec2(0.0f);
 }
 
 }  // namespace it

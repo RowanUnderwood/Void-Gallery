@@ -68,10 +68,13 @@ bool Renderer::init() {
     maze.set("uShadowMaps", 2);
     maze.set("uRoughMap", 3);
     maze.set("uAoMap", 4);
+    volumetric.use();
+    volumetric.set("uSceneDepth", 0);
+    volumetric.set("uShadowMaps", 2);
 
     uploadGeometry(quad, prim::plane());
     uploadGeometry(cardSlab, prim::cardSlab(0.028f));
-    uploadGeometry(cone, prim::volumetricCone(24));
+    uploadGeometry(cone, prim::volumetricCone(32));
     uploadGeometry(sphere, prim::sphere(1.0f, 8, 8));
     uploadGeometry(housing, prim::cylinder(0.8f, 2.0f, 16));
     uploadGeometry(lens, prim::cylinder(0.7f, 0.2f, 16));
@@ -118,23 +121,63 @@ void Renderer::drawUnlit(const gl::Mesh& mesh, const glm::mat4& model, const Cam
     ++drawCalls;
 }
 
-void Renderer::drawVolumetricCone(const glm::vec3& origin, const glm::vec3& dir, float halfAngle, float length,
-                                  const glm::vec3& linearColor, float intensity, float time, const Camera& cam,
-                                  float fogDensity) {
-    const float radius = std::tan(std::clamp(halfAngle, 0.05f, 1.35f)) * length;
-    const glm::mat4 model = basisAlong(origin, dir, radius, length);
+void Renderer::drawVolumetricCone(const VolumetricConeParams& p, const Camera& cam) {
+    if (p.intensity <= 1e-4f || p.length <= 1e-3f) return;
+    const glm::vec3 dir = glm::normalize(p.dir);
+    const float radius = std::tan(std::clamp(p.halfAngle, 0.04f, 1.32f)) * p.length;
+    const glm::mat4 model = basisAlong(p.origin, dir, radius, p.length);
+    const glm::mat4 invModel = glm::inverse(model);
+
+    const bool hasDepth = p.sceneDepthTex != 0;
+    const bool hasShadow = p.quality >= 2 && p.shadowTex != 0 && p.shadowLayer >= 0;
+
+    glEnable(GL_CULL_FACE);
+    if (hasDepth) {
+        // Back-face rendering + shader depth-buffer clipping handles outside, intersecting, and inside-cone views seamlessly.
+        glCullFace(GL_FRONT);
+        glDisable(GL_DEPTH_TEST);
+    } else {
+        const glm::vec3 o = glm::vec3(invModel * glm::vec4(cam.pos, 1.0f));
+        const float rPad = std::max(o.z, 0.0f) + 0.06f;
+        const bool inside = o.z >= -0.06f && o.z <= 1.03f && (o.x * o.x + o.y * o.y) <= rPad * rPad;
+        glCullFace(inside ? GL_FRONT : GL_BACK);
+        glEnable(GL_DEPTH_TEST);
+    }
+
     volumetric.use();
     volumetric.set("uModel", model);
+    volumetric.set("uInvModel", invModel);
     volumetric.set("uView", cam.view());
     volumetric.set("uProj", cam.proj());
     volumetric.set("uCamPos", cam.pos);
-    volumetric.set("uColor", linearColor);
-    volumetric.set("uIntensity", intensity);
-    volumetric.set("uTime", time);
-    volumetric.set("uFogDensity", fogDensity);
+    volumetric.set("uCamFwd", cam.forward());
+    volumetric.set("uConeDir", dir);
+    volumetric.set("uConeLen", p.length);
+    volumetric.set("uNearZ", cam.nearZ);
+    volumetric.set("uFarZ", cam.farZ);
+    volumetric.set("uTargetSize", glm::vec2(static_cast<float>(std::max(1, p.targetW)),
+                                            static_cast<float>(std::max(1, p.targetH))));
+    volumetric.set("uColor", p.linearColor);
+    volumetric.set("uIntensity", p.intensity);
+    volumetric.set("uTime", p.time);
+    volumetric.set("uFogDensity", p.fogDensity);
     volumetric.set("uHdrOut", hdrOut ? 1 : 0);
+    volumetric.set("uQuality", p.quality);
+    volumetric.set("uHasDepth", hasDepth ? 1 : 0);
+    volumetric.set("uShadowLayer", hasShadow ? p.shadowLayer : -1);
+    if (hasShadow) volumetric.set("uShadowMat", p.shadowMat);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hasDepth ? p.sceneDepthTex : white);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, hasShadow ? p.shadowTex : dummyShadow);
+
     cone.draw();
     ++drawCalls;
+
+    glEnable(GL_DEPTH_TEST);
+    glCullFace(GL_BACK);
+    glDisable(GL_CULL_FACE);
 }
 
 void Renderer::drawMesh2D(const gl::Mesh& mesh, const glm::mat4& model, const glm::vec4& srgba, int sw, int sh) {

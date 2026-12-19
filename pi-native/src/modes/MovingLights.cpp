@@ -54,7 +54,7 @@ void MovingLights::spawn(int i, const ModeSettings& s, const FxSettings& fx, con
 }
 
 void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx, const fx::Scene& scene,
-                          const glm::vec3& accentLinear, bool dustMotes, float audioBeat) {
+                          const glm::vec3& accentLinear, bool dustMotes, float audioBeat, float forwardSpeed) {
     accentSrgb_ = glm::pow(glm::clamp(accentLinear, glm::vec3(0.02f), glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
     if (pending_ > 0) {
         lights_.assign(pending_, Light{});
@@ -87,30 +87,38 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
     }
     effects_.update(dt, lights_, scene, fx);
 
-    // Optional atmospheric floating dust motes catching light around the camera volume.
-    if (dustMotes && (!fx.enabled || fx.maxParticles > 0)) {
-        if (effects_.particles().capacity() == 0) effects_.particles().setCapacity(caps::kDesktop ? 512 : 160);
-        dustAcc_ += (caps::kDesktop ? 28.0f : 12.0f) * dt;
+    // Foreground atmospheric dust motes drifting with the camera's forward motion so parallax
+    // matches their true 3D depth inside the gallery/tunnel volume.
+    if (dustMotes) {
+        dust_.setCapacity(caps::kDesktop ? 360 : 120);
+        dust_.update(dt);
+        dustAcc_ += (caps::kDesktop ? 42.0f : 16.0f) * dt;
+        const float spawnZSpan = std::clamp(forwardSpeed * 5.0f, 180.0f, 460.0f);
         while (dustAcc_ >= 1.0f) {
             dustAcc_ -= 1.0f;
-            if (auto* q = effects_.particles().spawn()) {
-                const float r = std::max(40.0f, scene.bounds.radius);
+            if (auto* q = dust_.spawn()) {
+                const float r = std::max(36.0f, scene.bounds.radius);
                 const float ang = frand() * 2.0f * kPi;
-                const float rad = std::sqrt(frand()) * r * 0.95f;
+                const float rad = std::sqrt(frand()) * r * 0.90f;
+                const float zOff = 35.0f + frand() * spawnZSpan;
                 q->pos = glm::vec3(scene.bounds.center.x + std::cos(ang) * rad,
-                                   scene.bounds.center.y + std::sin(ang) * rad,
-                                   scene.camPos.z - 25.0f - frand() * 320.0f);
-                q->vel = glm::vec3((frand() - 0.5f) * 3.0f, 1.0f + frand() * 2.0f, (frand() - 0.5f) * 4.0f);
-                q->life = q->maxLife = 4.5f + frand() * 3.5f;
-                q->size0 = 0.55f + frand() * 0.45f;
-                q->size1 = 0.15f;
-                const glm::vec3 tint = glm::mix(glm::vec3(0.95f, 0.92f, 0.85f), accentSrgb_, 0.35f);
-                q->c0 = glm::vec4(tint, 0.24f);
+                                   scene.bounds.center.y + std::sin(ang) * rad, scene.camPos.z - zOff);
+                const float vz = forwardSpeed * (0.85f + 0.30f * frand()) + (frand() - 0.5f) * 3.0f;
+                q->vel = glm::vec3((frand() - 0.5f) * 2.2f, 0.5f + frand() * 1.6f, vz);
+                q->life = q->maxLife = 3.5f + frand() * 3.0f;
+                q->fadeIn = 0.22f;
+                q->hdrBoost = 0.72f;  // crisp dust specks without oversized HDR bloom halos
+                q->size0 = 0.24f + frand() * 0.22f;
+                q->size1 = 0.12f;
+                const glm::vec3 tint = glm::mix(glm::vec3(0.95f, 0.92f, 0.86f), accentSrgb_, 0.35f);
+                q->c0 = glm::vec4(tint, 0.26f);
                 q->c1 = glm::vec4(tint, 0.0f);
                 q->sprite = fx::Sprite::Dot;
                 q->blend = fx::Blend::Add;
             }
         }
+    } else if (dust_.count() > 0) {
+        dust_.clear();
     }
     // Optional audio beat burst: subtle sparkle pulse on a random light.
     beatCooldown_ = std::max(0.0f, beatCooldown_ - dt);
@@ -313,23 +321,51 @@ void MovingLights::draw(ModeContext& ctx) const {
         gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity, 2.8f);
     }
 
-    // Translucent volumetric cones for FX spotlights (flashlight, desk lamp, lighthouse).
-    if (hasSpots_ && ctx.cfg.globals.pi.volumetricLights) {
+    // Volumetric raymarched / shadowed spotlight cones for FX spotlights (flashlight, desk lamp, lighthouse).
+    const auto& pi = ctx.cfg.globals.pi;
+    const float volScale = static_cast<float>(pi.volumetricIntensity);
+    if (hasSpots_ && pi.volumetricLights && volScale > 0.001f) {
+        const GLuint depthTex = ctx.target ? ctx.target->snapshotDepth() : 0;
+        const int tw = ctx.target ? ctx.target->width() : ctx.screenW;
+        const int th = ctx.target ? ctx.target->height() : ctx.screenH;
+        const int qual = pi.volumetricQuality;
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
         glDepthMask(GL_FALSE);
-        glDisable(GL_CULL_FACE);
         for (size_t i = 0; i < lights_.size() && i < shade_.size(); ++i) {
             const auto& sl = shade_[i];
             if (sl.cosOuter <= -1.5f || lights_[i].power <= 0.05f) continue;
-            gfx.drawVolumetricCone(sl.pos, sl.dir, sl.angle, 190.0f, sl.color / kSpotBoost,
-                                   0.075f * lights_[i].power * audioGain, ctx.time, cam, fogDensity);
+            VolumetricConeParams vp;
+            vp.origin = sl.pos;
+            vp.dir = sl.dir;
+            // Sleeker, well-proportioned cone so shafts frame the scene instead of filling the viewport.
+            vp.halfAngle = sl.angle * 0.72f;
+            vp.length = 115.0f;
+            vp.linearColor = sl.color / kSpotBoost;
+            vp.intensity = 0.095f * volScale * lights_[i].power * audioGain;
+            vp.time = ctx.time;
+            vp.fogDensity = fogDensity;
+            vp.quality = qual;
+            vp.sceneDepthTex = depthTex;
+            vp.targetW = tw;
+            vp.targetH = th;
+            if (sl.shadow >= 0 && shadowCount_ > 0) {
+                vp.shadowTex = shadows_.texture();
+                vp.shadowLayer = sl.shadow;
+                vp.shadowMat = shadowMats_[sl.shadow];
+            }
+            gfx.drawVolumetricCone(vp, cam);
         }
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
 
-    const_cast<fx::Effects&>(effects_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity, gfx.fogColor, gfx.hdrOut);
+    const_cast<fx::Effects&>(effects_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity, gfx.fogColor, gfx.hdrOut,
+                                            gfx.tunnelBend);
+    if (ctx.cfg.globals.pi.dustMotes && dust_.count() > 0) {
+        const_cast<fx::ParticleSystem&>(dust_).draw(gfx.particle, cam.view(), cam.proj(), fogDensity, gfx.fogColor,
+                                                    gfx.hdrOut, gfx.tunnelBend, 18.0f);
+    }
 }
 
 int MovingLights::nearest(const glm::vec3& p, int maxN, int* out) const {

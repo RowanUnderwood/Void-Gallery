@@ -62,7 +62,8 @@ private:
     };
     struct Spot {
         int painting = -1;
-        float level = 0.0f;  // fade-in 0..1
+        float level = 0.0f;  // smooth fade-in / fade-out 0..1
+        bool wanted = false;
         glm::vec3 srgb{1.0f};
     };
     struct Nav {
@@ -101,10 +102,11 @@ private:
     Material mats_[kSurfaceCount];
     uint64_t matToken_ = 0;
 
-    gl::Mesh walls_, floor_, ceiling_, frames_, mapWalls_, arrow_;
+    gl::Mesh walls_, floor_, ceiling_, frames_, fixtures_, mapWalls_, arrow_;
     std::vector<Painting> paintings_;
     std::vector<Task> tasks_;
     bool framesDirty_ = false;
+    float fixturesSpotHeight_ = -1.0f;
     std::array<Spot, caps::kMaxSpots> spots_;
     fx::ParticleSystem dust_;
     float dustAcc_ = 0.0f;

@@ -303,20 +303,30 @@ layout(location = 0) in vec2 aCorner;      // -0.5 .. 0.5
 layout(location = 1) in vec4 iPosSize;
 layout(location = 2) in vec4 iColor;
 layout(location = 3) in vec4 iVelStretch;
-layout(location = 4) in vec4 iExtra;       // x: sprite index, y: 1 = line segment pos -> pos + vel
+layout(location = 4) in vec4 iExtra;       // x: sprite index, y: 1 = segment, z: HDR emissive boost
 uniform mat4 uView;
 uniform mat4 uProj;
+uniform vec2 uBend;
 uniform float uSprites;
 out vec2 vUv;
 out vec4 vColor;
 out float vFogDepth;
 out vec2 vSeg;   // x: 1 for a segment, y: -1..1 across it
+out float vBoost;
+vec3 applyBend(vec3 w) {
+  if (abs(uBend.x) + abs(uBend.y) > 1e-6) {
+    float dz = max(0.0, -w.z);
+    w.xy += uBend * (dz * dz * 0.00018);
+  }
+  return w;
+}
 void main() {
   float size = iPosSize.w;
   vSeg = vec2(0.0);
+  vBoost = iExtra.z > 0.0 ? iExtra.z : (iExtra.y > 0.5 ? 4.5 : 2.4);
   if (iExtra.y > 0.5) {
-    vec4 a = uView * vec4(iPosSize.xyz, 1.0);
-    vec4 b = uView * vec4(iPosSize.xyz + iVelStretch.xyz, 1.0);
+    vec4 a = uView * vec4(applyBend(iPosSize.xyz), 1.0);
+    vec4 b = uView * vec4(applyBend(iPosSize.xyz + iVelStretch.xyz), 1.0);
     vec2 d = b.xy - a.xy;
     float len = length(d);
     vec2 dir = len > 1e-4 ? d / len : vec2(0.0, 1.0);
@@ -330,7 +340,7 @@ void main() {
     gl_Position = uProj * c;
     return;
   }
-  vec4 c = uView * vec4(iPosSize.xyz, 1.0);
+  vec4 c = uView * vec4(applyBend(iPosSize.xyz), 1.0);
   vec2 off = aCorner * size;
   if (iVelStretch.w > 0.0) {
     vec3 v = mat3(uView) * iVelStretch.xyz;
@@ -355,10 +365,12 @@ uniform int uAdditive;
 uniform float uFogDensity;
 uniform vec3 uFogColor;
 uniform int uHdrOut;
+uniform float uNearFade;
 in vec2 vUv;
 in vec4 vColor;
 in float vFogDepth;
 in vec2 vSeg;
+in float vBoost;
 out vec4 fragColor;
 void main() {
   float a;
@@ -368,11 +380,13 @@ void main() {
   } else {
     a = texture(uTex, vUv).a * vColor.a;
   }
+  if (uNearFade > 0.0) {
+    a *= smoothstep(uNearFade * 0.25, uNearFade, vFogDepth);
+  }
   float f = clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0);
   vec3 col = uHdrOut == 1 ? srgbToLin(vColor.rgb) : vColor.rgb;
   if (uAdditive == 1) {
-    // Boost emissive sparks/lightning/fire in linear HDR so bloom halos them naturally.
-    float boost = uHdrOut == 1 ? (vSeg.x > 0.5 ? 4.5 : 2.4) : 1.0;
+    float boost = uHdrOut == 1 ? vBoost : 1.0;
     fragColor = vec4(col * boost * a * (1.0 - f), 0.0);
   } else {
     vec3 fc = uHdrOut == 1 ? uFogColor : linearToSrgb(uFogColor);
@@ -382,52 +396,168 @@ void main() {
 )";
 
 // ----------------------------------------------------------------------------- volumetric light cone
-// Translucent Fresnel-faded spotlight cone mesh (apex at origin, opens along +Z to Z=1 with radius 1).
+// Analytical ray-cone intersection + optional jittered raymarching with 3D mist noise,
+// soft scene-depth intersection fade, and shadow-map crepuscular god-rays.
 inline const char* kVolumetricVS = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNrm;
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
 out vec3 vWorld;
-out vec3 vNormal;
-out float vAxial;
-out float vFogDepth;
 void main() {
   vec4 w = uModel * vec4(aPos, 1.0);
   vWorld = w.xyz;
-  vNormal = normalize(mat3(uModel) * aNrm);
-  vAxial = aPos.z;  // 0 at apex, 1 at far rim
-  vec4 mv = uView * w;
-  vFogDepth = -mv.z;
-  gl_Position = uProj * mv;
+  gl_Position = uProj * (uView * w);
 }
 )";
 
-inline const char* kVolumetricFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON R"(
+inline const char* kVolumetricFS = "#version 300 es\nprecision highp float;\nprecision highp sampler2DArrayShadow;\n" IT_GLSL_COMMON R"(
+uniform mat4 uInvModel;
 uniform vec3 uCamPos;
+uniform vec3 uCamFwd;
+uniform vec3 uConeDir;
+uniform float uConeLen;
+uniform float uNearZ;
+uniform float uFarZ;
+uniform vec2 uTargetSize;
 uniform vec3 uColor;      // linear light color
-uniform float uIntensity; // cone opacity/strength
+uniform float uIntensity; // cone brightness/opacity
 uniform float uTime;
 uniform float uFogDensity;
 uniform int uHdrOut;
+uniform int uQuality;     // 0 = analytic, 1 = raymarched, 2 = raymarched + shadowed god-rays
+uniform int uHasDepth;
+uniform sampler2D uSceneDepth;
+uniform int uShadowLayer;
+uniform mat4 uShadowMat;
+uniform highp sampler2DArrayShadow uShadowMaps;
 in vec3 vWorld;
-in vec3 vNormal;
-in float vAxial;
-in float vFogDepth;
 out vec4 fragColor;
+
+float linearizeVolDepth(float d) {
+  float z = d * 2.0 - 1.0;
+  return (2.0 * uNearZ * uFarZ) / max(uFarZ + uNearZ - z * (uFarZ - uNearZ), 1e-4);
+}
+
+// Smooth, lightweight 3D volumetric mist density modulation.
+float mist3D(vec3 p) {
+  float a = sin(p.x * 1.1 + p.z * 0.7) * cos(p.y * 1.3 - p.x * 0.5);
+  float b = sin(p.y * 2.1 + p.z * 1.9 + 1.7) * cos(p.z * 1.5 - p.x * 1.8);
+  return 0.78 + 0.16 * a + 0.09 * b;
+}
+
 void main() {
-  vec3 v = normalize(uCamPos - vWorld);
-  vec3 n = normalize(vNormal);
-  float edge = safePow(abs(dot(n, v)), 1.9);                        // soft Fresnel edge fade
-  float axial = smoothstep(0.0, 0.14, vAxial) * safePow(1.0 - vAxial, 2.2);
-  // Subtle drifting dust shimmer inside the beam.
-  float dust = 0.85 + 0.15 * sin(vWorld.x * 0.25 + uTime * 0.7) * cos(vWorld.y * 0.28 - uTime * 0.5) *
-               sin(vWorld.z * 0.22 + uTime * 0.4);
-  float fogFade = exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-  float a = edge * axial * dust * uIntensity * fogFade;
+  vec3 toFrag = vWorld - uCamPos;
+  float fragDist = length(toFrag);
+  if (fragDist < 1e-4) discard;
+  vec3 worldRd = toFrag / fragDist;
+
+  // Transform ray into unit-cone space where x^2 + y^2 <= z^2, z in [0, 1].
+  // Because worldRd is unit-length, parameter t remains in world units.
+  vec3 o = (uInvModel * vec4(uCamPos, 1.0)).xyz;
+  vec3 d = (uInvModel * vec4(worldRd, 0.0)).xyz;
+
+  float tMin = 1e20;
+  float tMax = -1.0;
+
+  if (o.z >= 0.0 && o.z <= 1.0 && (o.x * o.x + o.y * o.y) <= o.z * o.z) {
+    tMin = 0.0;
+    tMax = 0.0;
+  }
+
+  float A = d.x * d.x + d.y * d.y - d.z * d.z;
+  float B = 2.0 * (o.x * d.x + o.y * d.y - o.z * d.z);
+  float C = o.x * o.x + o.y * o.y - o.z * o.z;
+
+  if (abs(A) > 1e-7) {
+    float disc = B * B - 4.0 * A * C;
+    if (disc >= 0.0) {
+      float sq = sqrt(disc);
+      float inv2A = 0.5 / A;
+      float ta = (-B - sq) * inv2A;
+      float tb = (-B + sq) * inv2A;
+      if (ta >= 0.0) {
+        float za = o.z + d.z * ta;
+        if (za >= 0.0 && za <= 1.0) { tMin = min(tMin, ta); tMax = max(tMax, ta); }
+      }
+      if (tb >= 0.0) {
+        float zb = o.z + d.z * tb;
+        if (zb >= 0.0 && zb <= 1.0) { tMin = min(tMin, tb); tMax = max(tMax, tb); }
+      }
+    }
+  } else if (abs(B) > 1e-7) {
+    float t = -C / B;
+    if (t >= 0.0) {
+      float z = o.z + d.z * t;
+      if (z >= 0.0 && z <= 1.0) { tMin = min(tMin, t); tMax = max(tMax, t); }
+    }
+  }
+
+  if (abs(d.z) > 1e-7) {
+    float tc = (1.0 - o.z) / d.z;
+    if (tc >= 0.0) {
+      vec2 xy = o.xy + d.xy * tc;
+      if (dot(xy, xy) <= 1.0) { tMin = min(tMin, tc); tMax = max(tMax, tc); }
+    }
+  }
+
+  float tScene = uFarZ;
+  if (uHasDepth == 1) {
+    vec2 duv = clamp(gl_FragCoord.xy / uTargetSize, vec2(0.0005), vec2(0.9995));
+    float db = texture(uSceneDepth, duv).r;
+    if (db < 0.99999) {
+      float zView = linearizeVolDepth(db);
+      tScene = zView / max(dot(worldRd, uCamFwd), 1e-4);
+    }
+    tMax = min(tMax, tScene);
+  }
+
+  if (tMax <= tMin + 1e-3) discard;
+
+  float noise = ign(gl_FragCoord.xy);
+  int steps = uQuality >= 2 ? 24 : (uQuality == 1 ? 14 : 3);
+  float dt = (tMax - tMin) / float(steps);
+  float accum = 0.0;
+  vec3 drift = vec3(uTime * 0.16, -uTime * 0.22, uTime * 0.11);
+
+  for (int i = 0; i < 24; ++i) {
+    if (i >= steps) break;
+    float t = tMin + (float(i) + noise) * dt;
+    vec3 lp = o + d * t;
+    float z = clamp(lp.z, 0.0, 1.0);
+    float r2 = (lp.x * lp.x + lp.y * lp.y) / max(z * z, 1e-4);
+    float radial = safePow(clamp(1.0 - r2, 0.0, 1.0), 1.9);
+    if (radial <= 1e-4) continue;
+    float axial = smoothstep(0.015, 0.10, z) * safePow(1.0 - z, 1.8) / (0.26 + z * z * 2.1);
+    vec3 wp = uCamPos + worldRd * t;
+    float mist = uQuality >= 1 ? mist3D(wp * 0.085 + drift) : 1.0;
+    float sh = 1.0;
+    if (uQuality >= 2 && uShadowLayer >= 0) {
+      vec4 sp = uShadowMat * vec4(wp, 1.0);
+      if (sp.w > 1e-4) {
+        vec3 p = sp.xyz / sp.w;
+        if (p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 && p.z >= 0.0 && p.z <= 1.0) {
+          sh = texture(uShadowMaps, vec4(p.xy, float(uShadowLayer), p.z - 0.002));
+        }
+      }
+    }
+    float softDepth = uHasDepth == 1 ? clamp((tScene - t) * 0.22, 0.0, 1.0) : 1.0;
+    float fogF = exp(-uFogDensity * uFogDensity * t * t);
+    accum += radial * axial * mist * sh * softDepth * fogF;
+  }
+
+  // Subtle forward-scattering boost when viewing toward the light beam.
+  float cosTheta = dot(worldRd, normalize(uConeDir));
+  float phase = 0.82 + 0.42 * safePow(max(-cosTheta, 0.0), 2.0);
+  float normPath = dt / max(uConeLen * 0.34, 1.0);
+  float a = accum * normPath * phase * uIntensity;
+  if (a <= 1e-5) discard;
+
   vec3 col = uHdrOut == 1 ? uColor * a : linearToSrgb(uColor) * a;
-  fragColor = vec4(col, 0.0);  // additive blend
+  // Subtle triangular IGN dither eliminates dark-end banding in both HDR and SDR.
+  float dither = (noise - ign(gl_FragCoord.xy + vec2(17.0, 31.0))) * (uHdrOut == 1 ? 0.0005 : 0.0025);
+  col = max(col + col * dither * 12.0, vec3(0.0));
+  fragColor = vec4(col, 0.0);
 }
 )";
 
