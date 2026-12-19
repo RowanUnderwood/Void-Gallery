@@ -42,7 +42,8 @@ public:
                 const glm::vec3& accentLinear = glm::vec3(0.6f, 0.7f, 0.9f), bool dustMotes = false,
                 float audioBeat = 0.0f, float forwardSpeed = 0.0f);
     // Uploads active lights (with intensity) into the shared LightBlock UBO once per frame.
-    void uploadUbo(float intensity, uint64_t frameIndex, int maxEval = 0) const;
+    void uploadUbo(float intensity, uint64_t frameIndex, int maxEval = 0,
+                   const glm::vec2& bend = glm::vec2(0.0f)) const;
     // Draws the orbs, light models, volumetric cones, and particles.
     void draw(ModeContext& ctx) const;
 

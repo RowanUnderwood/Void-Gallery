@@ -34,21 +34,31 @@ void CardBatch::draw(ModeContext& ctx) {
 
     // Light FX spotlights: shadow maps first (with frustum culling per spot), then cardFx shader.
     const bool spots = ctx.lights.hasSpots();
+    const glm::vec2 bend = ctx.gfx.tunnelBend;
+    const bool hasBend = std::abs(bend.x) + std::abs(bend.y) > 1e-6f;
     if (spots) {
         const float casterR = static_cast<float>(s.imageSize) * 1.15f;
         ctx.lights.prepareShadows(ctx, [&](const glm::mat4& vp) {
             auto& d = ctx.gfx.depth;
             for (const auto* list : {&opaque_, &blended_})
                 for (const auto& it : *list) {
-                    if (!inFrustum(vp, glm::vec3(it.model[3]), casterR)) continue;
-                    d.set("uMVP", vp * it.model);
+                    glm::vec3 c = glm::vec3(it.model[3]);
+                    glm::vec3 off(0.0f);
+                    if (hasBend) {
+                        const float dz = std::max(0.0f, -c.z);
+                        const float f = dz * dz * 0.00018f;
+                        off = {bend.x * f, bend.y * f, 0.0f};
+                        c += off;
+                    }
+                    if (!inFrustum(vp, c, casterR)) continue;
+                    d.set("uMVP", hasBend ? vp * glm::translate(glm::mat4(1.0f), off) * it.model : vp * it.model);
                     it.mesh->draw();
                     ++ctx.gfx.drawCalls;
                 }
         });
     }
     ctx.lights.uploadUbo(static_cast<float>(s.lightIntensity) * audioGain, ctx.frameIndex,
-                         caps::kDesktop ? 0 : std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw));
+                         caps::kDesktop ? 0 : std::min(ctx.maxLightsPerDraw, caps::kMaxLightsPerDraw), bend);
 
     auto& sh = spots ? ctx.gfx.cardFx : ctx.gfx.card;
     const float opacity = static_cast<float>(ctx.cfg.opacity);

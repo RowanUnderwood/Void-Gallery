@@ -17,6 +17,20 @@ namespace it {
 namespace {
 constexpr float kFadeIn = 0.6f;  // seconds: lights that appear mid-scene fade in instead of popping
 
+glm::vec3 bendOffset(float z, const glm::vec2& bend) {
+    if (std::abs(bend.x) + std::abs(bend.y) <= 1e-6f) return glm::vec3(0.0f);
+    const float dz = std::max(0.0f, -z);
+    const float f = dz * dz * 0.00018f;
+    return {bend.x * f, bend.y * f, 0.0f};
+}
+
+glm::vec3 bendPos(const glm::vec3& p, const glm::vec2& bend) { return p + bendOffset(p.z, bend); }
+
+glm::vec3 bendDir(const glm::vec3& origin, const glm::vec3& dir, const glm::vec2& bend) {
+    if (std::abs(bend.x) + std::abs(bend.y) <= 1e-6f) return dir;
+    return glm::normalize(bendPos(origin + dir * 60.0f, bend) - bendPos(origin, bend));
+}
+
 fx::PathParams pathParams(const ModeSettings& s, const FxSettings& fx) {
     fx::PathParams p;
     p.baseSpeed = static_cast<float>(s.lightSpeed) * 15.0f;  // index.html: lightSpeed * 1.5 * dt * 10
@@ -154,7 +168,7 @@ void MovingLights::update(float dt, const ModeSettings& s, const FxSettings& fx,
     }
 }
 
-void MovingLights::uploadUbo(float intensity, uint64_t frameIndex, int maxEval) const {
+void MovingLights::uploadUbo(float intensity, uint64_t frameIndex, int maxEval, const glm::vec2& bend) const {
     if (uboFrame_ == frameIndex && std::abs(uboIntensity_ - intensity) < 1e-3f) return;
     uboFrame_ = frameIndex;
     uboIntensity_ = intensity;
@@ -163,9 +177,10 @@ void MovingLights::uploadUbo(float intensity, uint64_t frameIndex, int maxEval) 
     for (int i = 0; i < n; ++i) {
         const auto& l = shade_[i];
         const float range = l.cosOuter > -1.5f ? kSpotRange : kRange;
-        d.posRange[i] = glm::vec4(l.pos, range);
+        d.posRange[i] = glm::vec4(bendPos(l.pos, bend), range);
         d.colorPow[i] = glm::vec4(l.color * intensity, l.priority);
-        d.dirCos[i] = glm::vec4(l.dir, l.cosOuter);
+        const glm::vec3 dir = l.cosOuter > -1.5f ? bendDir(l.pos, l.dir, bend) : l.dir;
+        d.dirCos[i] = glm::vec4(dir, l.cosOuter);
         d.penShadow[i] = glm::vec4(l.cosPen, static_cast<float>(l.shadow), 0.0f, 0.0f);
     }
     d.counts = glm::ivec4(n, maxEval, 0, 0);
@@ -257,16 +272,20 @@ void MovingLights::prepareShadows(ModeContext& ctx, const std::function<void(con
     const int n = std::min<int>(want, static_cast<int>(cand.size()));
     shadows_.ensure(std::min(fx.shadowRes, caps::kMaxFxShadowRes), caps::kMaxShadowedSpots);
     auto& depth = ctx.gfx.depth;
+    const glm::vec2 bend = ctx.gfx.tunnelBend;
     for (int k = 0; k < n; ++k) {
         const int li = cand[k].second;
         ShadeLight& s = shade_[li];
-        shadowMats_[k] = shadows_.render(k, s.pos, s.dir, s.angle, kSpotRange, [&](const glm::mat4& vp) {
+        const glm::vec3 spos = bendPos(s.pos, bend);
+        const glm::vec3 sdir = bendDir(s.pos, s.dir, bend);
+        shadowMats_[k] = shadows_.render(k, spos, sdir, s.angle, kSpotRange, [&](const glm::mat4& vp) {
             depth.use();
             drawCasters(vp);
             if (meshes_.size() != fx::modelLibrary().size()) return;
             for (int j = 0; j < static_cast<int>(lights_.size()); ++j) {
                 if (j == li || lights_[j].model < 0 || lights_[j].power <= 0.01f) continue;
-                depth.set("uMVP", vp * modelMatrix(lights_[j]));
+                const glm::vec3 off = bendOffset(lights_[j].pos.z, bend);
+                depth.set("uMVP", vp * glm::translate(glm::mat4(1.0f), off) * modelMatrix(lights_[j]));
                 meshes_[lights_[j].model].draw();
                 ++ctx.gfx.drawCalls;
             }
@@ -282,7 +301,8 @@ void MovingLights::draw(ModeContext& ctx) const {
     const ModeSettings& s = ctx.cfg.cur();
     const float fogDensity = static_cast<float>(s.fogDensity);
     const float audioGain = 1.0f + ctx.audioEnergy * static_cast<float>(ctx.cfg.globals.pi.audioSensitivity) * 0.8f;
-    uploadUbo(static_cast<float>(s.lightIntensity) * audioGain, ctx.frameIndex);
+    const glm::vec2 bend = gfx.tunnelBend;
+    uploadUbo(static_cast<float>(s.lightIntensity) * audioGain, ctx.frameIndex, 0, bend);
 
     bool anyModel = false;
     for (const auto& l : lights_) anyModel |= l.model >= 0;
@@ -302,6 +322,7 @@ void MovingLights::draw(ModeContext& ctx) const {
         sh.set("uFogColor", gfx.fogColor);
         sh.set("uFogDensity", fogDensity);
         sh.set("uHdrOut", gfx.hdrOut ? 1 : 0);
+        sh.set("uBend", bend);
         glDisable(GL_CULL_FACE);
         for (size_t li = 0; li < lights_.size(); ++li) {
             const Light& l = lights_[li];
@@ -316,7 +337,7 @@ void MovingLights::draw(ModeContext& ctx) const {
     }
     for (const auto& l : lights_) {
         if (l.power <= 0.01f || l.model >= 0) continue;
-        glm::mat4 m = glm::translate(glm::mat4(1.0f), l.pos);
+        glm::mat4 m = glm::translate(glm::mat4(1.0f), bendPos(l.pos, bend));
         if (l.power < 1.0f) m = glm::scale(m, glm::vec3(l.power));
         gfx.drawUnlit(gfx.sphere, m, cam, glm::vec4(l.srgb, 1.0f), fogDensity, 2.8f);
     }
@@ -336,8 +357,8 @@ void MovingLights::draw(ModeContext& ctx) const {
             const auto& sl = shade_[i];
             if (sl.cosOuter <= -1.5f || lights_[i].power <= 0.05f) continue;
             VolumetricConeParams vp;
-            vp.origin = sl.pos;
-            vp.dir = sl.dir;
+            vp.origin = bendPos(sl.pos, bend);
+            vp.dir = bendDir(sl.pos, sl.dir, bend);
             // Sleeker, well-proportioned cone so shafts frame the scene instead of filling the viewport.
             vp.halfAngle = sl.angle * 0.72f;
             vp.length = 115.0f;

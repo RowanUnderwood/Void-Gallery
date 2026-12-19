@@ -228,12 +228,17 @@ layout(location = 3) in vec4 aColor;
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
+uniform vec2 uBend;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec4 vColor;
 out float vFogDepth;
 void main() {
   vec4 w = uModel * vec4(aPos, 1.0);
+  if (abs(uBend.x) + abs(uBend.y) > 1e-6) {
+    float dz = max(0.0, -w.z);
+    w.xy += uBend * (dz * dz * 0.00018);
+  }
   vWorld = w.xyz;
   vNormal = mat3(uModel) * aNrm;
   vColor = aColor;

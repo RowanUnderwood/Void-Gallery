@@ -36,7 +36,7 @@ struct EmitPoint {
 EmitPoint socketOf(const LightActor& l) {
     if (l.model < 0) return {l.pos, {0, 1, 0}, 1.0f};
     const auto& def = modelLibrary()[l.model];
-    const float size = def.size * l.scale;
+    const float size = def.size * l.scale * std::max(0.05f, l.power);
     if (def.socket == fx::Socket::None) return {l.pos, {0, 1, 0}, size / 5.0f};
     return {l.pos + l.orient * ((def.socketPos - def.anchor) * size), glm::normalize(l.orient * def.socketDir),
             size / 5.0f};
