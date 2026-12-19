@@ -117,7 +117,9 @@ private:
     int screenW_ = 0, screenH_ = 0;    // scan-out (window) size
     int logicalW_ = 1, logicalH_ = 1;  // virtual screen after monitor rotation
     float refreshHz_ = 60.0f;
+#if !defined(IT_DESKTOP_GL)
     bool pace30_ = false;              // Pi: 30 fps via paced swaps (KMSDRM ignores interval 2)
+#endif
     FramePacer pacer_;                 // desktop: 30 / 60 / 120 / unlocked
 
     Config cfg_;

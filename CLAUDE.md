@@ -56,6 +56,13 @@ python process_assets.py
 - Key config fields: `mazeComplexity`, `mazeWalkingSpeed`, `mazeTextureTiling`, `mazeImageCount`, `mazeSpotlightAngle`, `mazeSpotlightHeight`, `mazeShadowRes`, `mazeWallTexture`, `mazeFloorTexture`, `mazeCeilingTexture`, `showMazeMap`
 - Available textures list (`availableTextures`) is stored in `globals` of the config and driven by what's in the `textures/` directory
 
+### Native viewer (`pi-native/`)
+- `listImageFiles` in `src/assets/ImageSource.cpp` recursively lists sorted absolute JPEG, PNG and WebP paths for configured and dropped folders.
+- On Windows, `App::browseFolder` temporarily leaves fullscreen for both native folder pickers and restores fullscreen before handling cancellation.
+- `WebRemote::handleClient` in `src/util/WebRemote.cpp` loops `recv()` by `Content-Length` with a socket timeout, replies `100 Continue` for `Expect: 100-continue`, and answers `OPTIONS` CORS preflights.
+- `pace30_` in `src/App.h` is guarded with `#if !defined(IT_DESKTOP_GL)` so desktop-GL builds stay warning-free.
+- For Windows ARM64, use MSYS2 CLANGARM64 to build and test `pi-native/build-arm64` as described in `pi-native/README.md`.
+
 ### Configuration (`tunnel_config.json`)
 - Version 2.2 format with `globals` (serverPath, quality, serverStart/End, showStats, useStereo, availableTextures) and per-mode settings under `modes.{floating,tunnel,grid,maze}`
 - `tunnel_config_potato.json` is a lower-quality preset for Raspberry Pi clients

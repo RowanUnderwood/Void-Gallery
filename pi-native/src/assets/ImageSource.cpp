@@ -53,12 +53,17 @@ bool writeFileAtomic(const std::string& path, const void* data, size_t size) {
 std::vector<std::string> listImageFiles(const std::string& dir) {
     std::vector<std::string> files;
     std::error_code ec;
-    for (const auto& e : fs::directory_iterator(toPath(dir), ec)) {
-        if (!e.is_regular_file()) continue;
+    const auto root = fs::absolute(toPath(dir), ec);
+    if (ec || dir.empty()) return files;
+    // Skip inaccessible folders and leave directory symlinks unfollowed to avoid cycles.
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    for (; it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const auto& e = *it;
+        if (!e.is_regular_file(ec)) continue;
         std::string ext = fromPath(e.path().extension());
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         if (ext == ".webp" || ext == ".png" || ext == ".jpg" || ext == ".jpeg")
-            files.push_back(fromPath(fs::absolute(e.path())));
+            files.push_back(fromPath(e.path()));
     }
     std::sort(files.begin(), files.end());
     return files;

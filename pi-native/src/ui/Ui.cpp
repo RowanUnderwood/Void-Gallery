@@ -436,7 +436,8 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             if (ImGui::Button("Reload Server Config (R)")) a.reloadServer = true;
 
             ImGui::Separator();
-            ImGui::TextDisabled("Local image folder (or drag & drop files onto the window)");
+            ImGui::TextDisabled(caps::kDesktop ? "Local images (includes subfolders) or drag & drop files and folders"
+                                               : "Local images (includes subfolders)");
             ImGui::InputText("Folder path", &pi.localFolder);
             ImGui::SameLine();
             if (ImGui::SmallButton("Browse...##images")) a.browseLocalFolder = true;

@@ -7,8 +7,19 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include "assets/Decoder.h"
 #include "assets/ImageSource.h"
@@ -19,6 +30,7 @@
 #include "modes/MakeWay.h"
 #include "modes/MazeGen.h"
 #include "modes/TunnelUv.h"
+#include "util/WebRemote.h"
 
 static int gFailures = 0;
 #define CHECK(cond)                                                          \
@@ -30,6 +42,88 @@ static int gFailures = 0;
     } while (0)
 
 using namespace it;
+
+static void testLocalImages() {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("it_images_" + std::to_string(std::random_device{}()));
+    CHECK(listImageFiles(fromPath(root)).empty());
+    fs::create_directories(root / "album" / "nested");
+    std::vector<std::string> expected;
+    for (const auto* name : {"a.JPG", "album/a.JPG", "album/b.png", "album/nested/c.Jpeg", "z.webp"}) {
+        const auto path = root / name;
+        std::ofstream(path).put('x');
+        expected.push_back(fromPath(fs::absolute(path).make_preferred()));
+    }
+    std::ofstream(root / "album" / "nested" / "skip.txt").put('x');
+    fs::create_directory(root / "folder.png");
+    CHECK(listImageFiles(fromPath(root)) == expected);
+    fs::remove_all(root);
+}
+
+static void testWebRemoteSplitPost() {
+    WebRemote remote;
+    int port = 0;
+    for (int p = 19480; p < 19500; ++p) {
+        remote.configure(true, p);
+        if (remote.running()) {
+            port = p;
+            break;
+        }
+    }
+    CHECK(port > 0);
+    if (port <= 0) return;
+
+    auto s = socket(AF_INET, SOCK_STREAM, 0);
+#if defined(_WIN32)
+    CHECK(s != INVALID_SOCKET);
+    if (s == INVALID_SOCKET) {
+        remote.stop();
+        return;
+    }
+#else
+    CHECK(s >= 0);
+    if (s < 0) {
+        remote.stop();
+        return;
+    }
+#endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+
+    const std::string body = R"({"type":"switch_mode","value":"tunnel"})";
+    const std::string hdrs = "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                             "Expect: 100-continue\r\nContent-Length: " +
+                             std::to_string(body.size()) + "\r\n\r\n";
+    send(s, hdrs.data(), static_cast<int>(hdrs.size()), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    send(s, body.data(), static_cast<int>(body.size()), 0);
+
+    std::string resp;
+    char buf[1024];
+    for (;;) {
+        const int n = recv(s, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        resp.append(buf, static_cast<size_t>(n));
+    }
+#if defined(_WIN32)
+    closesocket(s);
+#else
+    close(s);
+#endif
+    remote.stop();
+
+    CHECK(resp.find("100 Continue") != std::string::npos);
+    CHECK(resp.find("200 OK") != std::string::npos);
+    const auto cmds = remote.pollCommands();
+    CHECK(cmds.size() == 1);
+    if (cmds.size() == 1) {
+        CHECK(cmds[0].type == "switch_mode");
+        CHECK(cmds[0].value == "tunnel");
+    }
+}
 
 static void testMazeConnected() {
     std::mt19937 rng(1234);
@@ -485,6 +579,8 @@ static void testNewConfigAndMoods() {
 }
 
 int main() {
+    testLocalImages();
+    testWebRemoteSplitPost();
     testVideoTimeWindow();
     testLetterboxAndBlack();
     testVideoFileTypes();

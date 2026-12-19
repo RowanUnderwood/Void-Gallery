@@ -181,6 +181,12 @@ The **Frame Cap** options are 30, 60 (the default), 120 or Unlocked.
 - **Full limits:** 50 tunnel rows, a 20×20 grid, 500 floating images, a 41×41 maze, 200 paintings, 20 lights, 16× anisotropy, MSAA 8×,
   render scale up to 2×.
 
+### Local images
+
+In the **Source** tab, enter a folder path and enable **Use local image folder** (or click **Browse…** / drop a folder onto the viewer).
+The viewer scans that folder and all subfolders for JPEG, PNG and WebP images.
+On Windows, both the image and video folder pickers temporarily leave fullscreen and restore it on selection or cancellation.
+
 ### Video folder
 
 **Server / Local Images → Use local video folder** shows random stills from your own videos. You pick a

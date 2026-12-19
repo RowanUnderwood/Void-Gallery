@@ -1,7 +1,9 @@
 #include "util/WebRemote.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #if defined(_WIN32)
@@ -105,15 +107,52 @@ poll();setInterval(poll,1500);
 </script></body></html>)HTML";
 
 void sendResponse(intptr_t sock, int code, const char* status, const char* contentType, const std::string& body) {
-    char hdr[256];
+    char hdr[384];
     const int n = std::snprintf(
         hdr, sizeof(hdr),
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n"
+        "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type\r\n\r\n",
         code, status, contentType, body.size());
     if (n > 0) {
         send(static_cast<int>(sock), hdr, n, 0);
         if (!body.empty()) send(static_cast<int>(sock), body.data(), static_cast<int>(body.size()), 0);
     }
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool parseHeaders(const std::string& headerBlock, size_t& contentLength, bool& expectContinue) {
+    contentLength = 0;
+    expectContinue = false;
+    size_t pos = headerBlock.find("\r\n");
+    if (pos == std::string::npos) return true;
+    pos += 2;
+    while (pos < headerBlock.size()) {
+        size_t end = headerBlock.find("\r\n", pos);
+        if (end == std::string::npos) end = headerBlock.size();
+        const std::string line = headerBlock.substr(pos, end - pos);
+        const size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            const std::string name = toLowerAscii(line.substr(0, colon));
+            size_t v0 = colon + 1;
+            while (v0 < line.size() && (line[v0] == ' ' || line[v0] == '\t')) ++v0;
+            const std::string val = line.substr(v0);
+            if (name == "content-length") {
+                char* endp = nullptr;
+                const long long parsed = std::strtoll(val.c_str(), &endp, 10);
+                if (endp == val.c_str() || parsed < 0) return false;
+                contentLength = static_cast<size_t>(parsed);
+            } else if (name == "expect") {
+                if (toLowerAscii(val).find("100-continue") != std::string::npos) expectContinue = true;
+            }
+        }
+        pos = end + 2;
+    }
+    return true;
 }
 
 }  // namespace
@@ -199,18 +238,65 @@ void WebRemote::serverLoop() {
 }
 
 void WebRemote::handleClient(intptr_t sock) {
-    char buf[8192];
-    const int n = recv(static_cast<int>(sock), buf, sizeof(buf) - 1, 0);
-    if (n <= 0) return;
-    buf[n] = '\0';
-    std::string req(buf, static_cast<size_t>(n));
+    constexpr size_t kMaxHeaderBytes = 8192;
+    constexpr size_t kMaxBodyBytes = 65536;
+#if defined(_WIN32)
+    const DWORD timeoutMs = 2000;
+    setsockopt(static_cast<int>(sock), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs),
+               sizeof(timeoutMs));
+#else
+    const timeval timeout{2, 0};
+    setsockopt(static_cast<int>(sock), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
+
+    std::string req;
+    char buf[4096];
+    size_t bodyPos = std::string::npos;
+    while (bodyPos == std::string::npos && req.size() < kMaxHeaderBytes) {
+        const int n = recv(static_cast<int>(sock), buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        req.append(buf, static_cast<size_t>(n));
+        bodyPos = req.find("\r\n\r\n");
+    }
+    if (req.empty() || bodyPos == std::string::npos) return;
+
     const size_t sp1 = req.find(' ');
     const size_t sp2 = sp1 == std::string::npos ? std::string::npos : req.find(' ', sp1 + 1);
-    if (sp1 == std::string::npos || sp2 == std::string::npos) return;
+    if (sp1 == std::string::npos || sp2 == std::string::npos || sp2 > bodyPos) return;
     const std::string method = req.substr(0, sp1);
     const std::string path = req.substr(sp1 + 1, sp2 - sp1 - 1);
-    const size_t bodyPos = req.find("\r\n\r\n");
-    const std::string body = bodyPos == std::string::npos ? std::string() : req.substr(bodyPos + 4);
+
+    size_t contentLength = 0;
+    bool expectContinue = false;
+    if (!parseHeaders(req.substr(0, bodyPos), contentLength, expectContinue)) {
+        sendResponse(sock, 400, "Bad Request", "application/json", "{\"ok\":false}");
+        return;
+    }
+    if (contentLength > kMaxBodyBytes) {
+        sendResponse(sock, 413, "Payload Too Large", "application/json", "{\"ok\":false}");
+        return;
+    }
+
+    const size_t bodyStart = bodyPos + 4;
+    if (expectContinue && req.size() - bodyStart < contentLength) {
+        static constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        send(static_cast<int>(sock), kContinue, static_cast<int>(sizeof(kContinue) - 1), 0);
+    }
+    while (req.size() - bodyStart < contentLength) {
+        const size_t remaining = contentLength - (req.size() - bodyStart);
+        const int want = static_cast<int>(std::min(sizeof(buf), remaining));
+        const int n = recv(static_cast<int>(sock), buf, want, 0);
+        if (n <= 0) break;
+        req.append(buf, static_cast<size_t>(n));
+    }
+    const std::string body =
+        contentLength > 0 ? req.substr(bodyStart, std::min(contentLength, req.size() - bodyStart))
+                          : req.substr(bodyStart);
+
+    if (method == "OPTIONS") {
+        sendResponse(sock, 204, "No Content", "text/plain", "");
+        return;
+    }
 
     if (method == "GET" && (path == "/" || path == "/index.html")) {
         sendResponse(sock, 200, "OK", "text/html; charset=utf-8", kRemoteHtml);

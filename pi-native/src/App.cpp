@@ -552,6 +552,9 @@ std::string App::videoStatus(bool) const { return {}; }
 void App::browseFolder(bool video) {
     void* owner = nullptr;
 #if defined(IT_WINDOWS)
+    // SDL can keep a fullscreen window above the native picker, even with an owner HWND.
+    const bool restoreFullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) &&
+                                   SDL_SetWindowFullscreen(window_, 0) == 0;
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     if (SDL_GetWindowWMInfo(window_, &info) && info.subsystem == SDL_SYSWM_WINDOWS) owner = info.info.win.window;
@@ -560,6 +563,10 @@ void App::browseFolder(bool video) {
     std::string& target = video ? pi.videoFolder : pi.localFolder;
     const std::string picked =
         platform::pickFolder(owner, video ? "Choose the video folder" : "Choose the image folder", target);
+#if defined(IT_WINDOWS)
+    if (restoreFullscreen && SDL_SetWindowFullscreen(window_, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
+        ui_.toast("Could not restore fullscreen");
+#endif
     if (picked.empty()) return;
     target = picked;
     pi.useVideoFolder = video;
