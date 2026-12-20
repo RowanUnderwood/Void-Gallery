@@ -9,16 +9,20 @@
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
+using NativeSock = SOCKET;
 using SockLen = int;
-static void closeSock(intptr_t s) { closesocket(static_cast<SOCKET>(s)); }
-static bool sockValid(intptr_t s) { return static_cast<SOCKET>(s) != INVALID_SOCKET; }
+static NativeSock toNativeSock(intptr_t s) { return static_cast<SOCKET>(s); }
+static void closeSock(intptr_t s) { closesocket(toNativeSock(s)); }
+static bool sockValid(intptr_t s) { return toNativeSock(s) != INVALID_SOCKET; }
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+using NativeSock = int;
 using SockLen = socklen_t;
-static void closeSock(intptr_t s) { close(static_cast<int>(s)); }
+static NativeSock toNativeSock(intptr_t s) { return static_cast<int>(s); }
+static void closeSock(intptr_t s) { close(toNativeSock(s)); }
 static bool sockValid(intptr_t s) { return s >= 0; }
 #endif
 
@@ -464,8 +468,8 @@ void sendResponse(intptr_t sock, int code, const char* status, const char* conte
         "Access-Control-Allow-Headers: Content-Type\r\n\r\n",
         code, status, contentType, body.size());
     if (n > 0) {
-        send(static_cast<int>(sock), hdr, n, 0);
-        if (!body.empty()) send(static_cast<int>(sock), body.data(), static_cast<int>(body.size()), 0);
+        send(toNativeSock(sock), hdr, n, 0);
+        if (!body.empty()) send(toNativeSock(sock), body.data(), static_cast<int>(body.size()), 0);
     }
 }
 
@@ -525,13 +529,13 @@ void WebRemote::configure(bool enabled, int port) {
     const intptr_t s = static_cast<intptr_t>(socket(AF_INET, SOCK_STREAM, 0));
     if (!sockValid(s)) return;
     int yes = 1;
-    setsockopt(static_cast<int>(s), SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    setsockopt(toNativeSock(s), SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(static_cast<uint16_t>(port));
-    if (bind(static_cast<int>(s), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        listen(static_cast<int>(s), 8) != 0) {
+    if (bind(toNativeSock(s), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        listen(toNativeSock(s), 8) != 0) {
         std::fprintf(stderr, "[remote] could not listen on port %d\n", port);
         closeSock(s);
         return;
@@ -547,11 +551,11 @@ void WebRemote::configure(bool enabled, int port) {
 void WebRemote::stop() {
     if (!running_.load() && !thread_.joinable()) return;
     stopFlag_.store(true);
+    if (thread_.joinable()) thread_.join();
     if (sockValid(listenSock_)) {
         closeSock(listenSock_);
         listenSock_ = -1;
     }
-    if (thread_.joinable()) thread_.join();
     running_.store(false);
     port_ = 0;
 }
@@ -572,14 +576,20 @@ void WebRemote::serverLoop() {
     while (!stopFlag_.load()) {
         fd_set fds;
         FD_ZERO(&fds);
-        FD_SET(static_cast<unsigned>(listenSock_), &fds);
-        timeval tv{0, 250000};
-        const int r = select(static_cast<int>(listenSock_) + 1, &fds, nullptr, nullptr, &tv);
+        const NativeSock listenFd = toNativeSock(listenSock_);
+        FD_SET(listenFd, &fds);
+        timeval tv{0, 50000};
+#if defined(_WIN32)
+        const int nfds = 0;
+#else
+        const int nfds = listenFd + 1;
+#endif
+        const int r = select(nfds, &fds, nullptr, nullptr, &tv);
         if (r <= 0) continue;
         sockaddr_in peer{};
         SockLen len = sizeof(peer);
         const intptr_t client =
-            static_cast<intptr_t>(accept(static_cast<int>(listenSock_), reinterpret_cast<sockaddr*>(&peer), &len));
+            static_cast<intptr_t>(accept(listenFd, reinterpret_cast<sockaddr*>(&peer), &len));
         if (!sockValid(client)) continue;
         handleClient(client);
         closeSock(client);
@@ -589,20 +599,20 @@ void WebRemote::serverLoop() {
 void WebRemote::handleClient(intptr_t sock) {
     constexpr size_t kMaxHeaderBytes = 8192;
     constexpr size_t kMaxBodyBytes = 65536;
+    const NativeSock fd = toNativeSock(sock);
 #if defined(_WIN32)
     const DWORD timeoutMs = 2000;
-    setsockopt(static_cast<int>(sock), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs),
-               sizeof(timeoutMs));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 #else
     const timeval timeout{2, 0};
-    setsockopt(static_cast<int>(sock), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 #endif
 
     std::string req;
     char buf[4096];
     size_t bodyPos = std::string::npos;
     while (bodyPos == std::string::npos && req.size() < kMaxHeaderBytes) {
-        const int n = recv(static_cast<int>(sock), buf, sizeof(buf), 0);
+        const int n = recv(fd, buf, sizeof(buf), 0);
         if (n <= 0) break;
         req.append(buf, static_cast<size_t>(n));
         bodyPos = req.find("\r\n\r\n");
@@ -629,12 +639,12 @@ void WebRemote::handleClient(intptr_t sock) {
     const size_t bodyStart = bodyPos + 4;
     if (expectContinue && req.size() - bodyStart < contentLength) {
         static constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-        send(static_cast<int>(sock), kContinue, static_cast<int>(sizeof(kContinue) - 1), 0);
+        send(fd, kContinue, static_cast<int>(sizeof(kContinue) - 1), 0);
     }
     while (req.size() - bodyStart < contentLength) {
         const size_t remaining = contentLength - (req.size() - bodyStart);
         const int want = static_cast<int>(std::min(sizeof(buf), remaining));
-        const int n = recv(static_cast<int>(sock), buf, want, 0);
+        const int n = recv(fd, buf, want, 0);
         if (n <= 0) break;
         req.append(buf, static_cast<size_t>(n));
     }
