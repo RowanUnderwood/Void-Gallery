@@ -56,6 +56,7 @@ struct Renderer {
     gl::Shader post;       // HDR resolve + bloom + DoF + tone map + dither + crossfade/warp
     gl::Shader depth;
     gl::Shader mazeDepth;
+    gl::Shader treeDepth;
     gl::Shader present;
 
     gl::Mesh quad;         // unit plane, normal +Z

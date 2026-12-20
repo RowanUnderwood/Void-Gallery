@@ -321,23 +321,53 @@ out vec3 vNormal;
 out vec2 vMat;
 out vec4 vColor;
 out float vFogDepth;
+invariant gl_Position;
 void main() {
   vec3 pos = aPos;
   if (uSway > 0.0) {
     float r = length(pos.xz);
     float phase = pos.y * 0.14 + pos.x * 0.09 + pos.z * 0.07;
-    float w = sin(uTime * 0.95 + phase) * uSway * clamp(r * 0.035, 0.0, 1.0);
-    pos.x += w;
-    pos.y += cos(uTime * 0.72 + phase * 1.3) * uSway * 0.35 * clamp(r * 0.035, 0.0, 1.0);
+    float s = uSway * clamp(r * 0.035, 0.0, 1.0);
+    pos.x += sin(uTime * 0.95 + phase) * s;
+    pos.y += cos(uTime * 0.72 + phase * 1.3) * (s * 0.35);
   }
   vec4 wPos = uModel * vec4(pos, 1.0);
   vWorld = wPos.xyz;
   vLocal = aPos;
   vNormal = normalize(mat3(uModel) * aNrm);
   vMat = aUv;
+#ifdef IT_DESKTOP_GL
   vColor = aColor;
+#else
+  // Pre-linearize non-emissive vertex color once per vertex instead of per fragment on GLES.
+  vColor = aColor.a >= 0.96 ? aColor : vec4(pow(max(aColor.rgb, vec3(0.0)), vec3(2.2)), aColor.a);
+#endif
   vec4 mv = uView * wPos;
   vFogDepth = -mv.z;
+  gl_Position = uProj * mv;
+}
+)";
+
+// Depth pre-pass matching kTreeVS sway bit-for-bit (eliminates opaque foliage/ornament overdraw).
+inline const char* kTreeDepthVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uTime;
+uniform float uSway;
+invariant gl_Position;
+void main() {
+  vec3 pos = aPos;
+  if (uSway > 0.0) {
+    float r = length(pos.xz);
+    float phase = pos.y * 0.14 + pos.x * 0.09 + pos.z * 0.07;
+    float s = uSway * clamp(r * 0.035, 0.0, 1.0);
+    pos.x += sin(uTime * 0.95 + phase) * s;
+    pos.y += cos(uTime * 0.72 + phase * 1.3) * (s * 0.35);
+  }
+  vec4 wPos = uModel * vec4(pos, 1.0);
+  vec4 mv = uView * wPos;
   gl_Position = uProj * mv;
 }
 )";
@@ -390,7 +420,11 @@ void main() {
   vec3 v = normalize(uCamPos - vWorld);
   float ndv = max(dot(n, v), 1e-4);
 
+#ifdef IT_DESKTOP_GL
   vec3 albedo = srgbToLin(vColor.rgb);
+#else
+  vec3 albedo = vColor.rgb;  // pre-linearized in kTreeVS for non-emissive vertices
+#endif
   float rough = clamp(vMat.x, 0.05, 0.98);
   float metal = clamp(vMat.y, 0.0, 1.0);
   float code = vColor.a;
@@ -398,7 +432,7 @@ void main() {
   // Emissive topper / glowing star accents
   if (code >= 0.96) {
     float boost = (uHdrOut == 1 ? 3.8 : 1.15) * uEmissiveScale;
-    vec3 em = (uHdrOut == 1 ? albedo : vColor.rgb) * boost;
+    vec3 em = (uHdrOut == 1 ? srgbToLin(vColor.rgb) : vColor.rgb) * boost;
     vec3 fc = uHdrOut == 1 ? uFogColor : linearToSrgb(uFogColor);
     fragColor = vec4(applyFogColor(em, fc, uFogDensity, vFogDepth), 1.0);
     return;
@@ -412,16 +446,20 @@ void main() {
   vec3 envUp = vec3(0.10, 0.14, 0.24) + uAmbient * 0.45;
   vec3 envDown = vec3(0.18, 0.12, 0.06) + uAmbient * 0.25;
   vec3 hemi = mix(envDown, envUp, 0.5 + 0.5 * n.y);
-  vec3 col = albedo * (uAmbient + hemi * (1.0 - metal * 0.65)) / PI;
+  vec3 albedoPi = albedo * (1.0 / PI);
+  vec3 col = albedoPi * (uAmbient + hemi * (1.0 - metal * 0.65));
 
   // Fake environment specular sheen for metallic baubles, bells, tinsel, and glass.
+  float oneMinusNdv = clamp(1.0 - ndv, 0.0, 1.0);
+  float om2 = oneMinusNdv * oneMinusNdv;
   vec3 R = reflect(-v, n);
   vec3 envSpec = mix(vec3(0.14, 0.10, 0.06), vec3(0.32, 0.36, 0.48), clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * safePow(1.0 - ndv, 4.0);
+  vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * (om2 * om2);
   col += envSpec * Fenv * (0.25 + 0.95 * metal + (isGlass ? 0.85 : 0.0));
 
 #ifdef IT_DESKTOP_GL
   int count = min(uLCounts.x, 20);
+  float isFoliage = (1.0 - metal) * step(0.80, rough);
   for (int i = 0; i < 20; ++i) {
     if (i >= count) break;
     vec4 pr = uLPosRange[i];
@@ -432,10 +470,21 @@ void main() {
     vec3 ldir = L / d;
     vec3 rad = uLColorPow[i].rgb * distanceFalloff(d, pr.w);
     col += rad * evalTreeGgx(n, v, ldir, albedo, rough, metal, F0, ndv);
+    // Warm wrapped subsurface glow through matte pine needles from internal fairy/string lights
+    if (isFoliage > 0.5) {
+      float wrap = max((dot(n, ldir) + 0.45) / 1.45, 0.0);
+      col += rad * albedoPi * (wrap * 0.24);
+    }
   }
 #else
-  int count = min(uLCounts.x, 8);
-  for (int i = 0; i < 8; ++i) {
+  int maxL = uLCounts.y > 0 ? min(uLCounts.y, 4) : 4;
+  int count = min(uLCounts.x, maxL);
+  float isFoliage = (1.0 - metal) * step(0.80, rough);
+  float diffScale = 1.0 - metal * 0.7;
+  bool doSpec = rough < 0.75;
+  float shin = mix(96.0, 12.0, rough);
+  vec3 specTint = (F0 * 2.5 + vec3(0.08)) * (1.0 / PI);
+  for (int i = 0; i < 4; ++i) {
     if (i >= count) break;
     vec4 pr = uLPosRange[i];
     vec3 L = pr.xyz - vWorld;
@@ -443,13 +492,21 @@ void main() {
     if (pr.w > 0.0 && d2 >= pr.w * pr.w) continue;
     float d = sqrt(max(d2, 1e-8));
     vec3 ldir = L / d;
-    float ndl = max(dot(n, ldir), 0.0);
-    if (ndl <= 0.0) continue;
+    float rawNdl = dot(n, ldir);
+    float ndl = max(rawNdl, 0.0);
     vec3 rad = uLColorPow[i].rgb * distanceFalloff(d, pr.w);
-    col += rad * (albedo / PI) * (1.0 - metal * 0.7) * ndl;
-    vec3 h = normalize(ldir + v);
-    float shin = mix(128.0, 10.0, rough);
-    col += rad * ndl * safePow(max(dot(n, h), 0.0), shin) * (F0 * 2.5 + vec3(0.08)) / PI;
+    if (ndl > 0.0) {
+      col += rad * albedoPi * (diffScale * ndl);
+      if (doSpec) {
+        vec3 h = normalize(ldir + v);
+        float ndh = max(dot(n, h), 0.0);
+        if (ndh > 0.02) col += rad * (ndl * pow(ndh, shin)) * specTint;
+      }
+    }
+    if (isFoliage > 0.5) {
+      float wrap = max((rawNdl + 0.45) * 0.69, 0.0);
+      col += rad * albedoPi * (wrap * 0.22);
+    }
   }
 #endif
 
@@ -462,13 +519,13 @@ void main() {
     float h1 = hash3(cell);
     float h2 = hash3(cell + vec3(13.7, 7.1, 29.3));
     float tw = 0.5 + 0.5 * sin(uTime * (2.5 + h2 * 5.5) + h1 * 40.0);
-    float spark = step(0.80, h1) * dotMask * safePow(tw, 3.0) * glitter;
+    float spark = step(0.80, h1) * dotMask * (tw * tw * tw) * glitter;
     col += mix(albedo, vec3(1.0, 0.96, 0.86), 0.7) * spark * (uHdrOut == 1 ? 3.8 : 1.5);
   }
 
   float alpha = 1.0;
   if (isGlass) {
-    float fres = safePow(1.0 - ndv, 3.0);
+    float fres = om2 * oneMinusNdv;
     float glassTint = (code - 0.48) / 0.47;  // 0 = crystal-clear snow globe dome, 1 = frosted crystal icicle
     col = mix(col * 0.35, col, glassTint);
     col += mix(vec3(0.75, 0.88, 1.0), albedo, 0.35) * fres * (0.45 + 0.45 * glassTint);
@@ -713,9 +770,17 @@ void main() {
     vec3 lp = o + d * t;
     float z = clamp(lp.z, 0.0, 1.0);
     float r2 = (lp.x * lp.x + lp.y * lp.y) / max(z * z, 1e-4);
+#ifdef IT_DESKTOP_GL
     float radial = safePow(clamp(1.0 - r2, 0.0, 1.0), 1.9);
     if (radial <= 1e-4) continue;
     float axial = smoothstep(0.015, 0.10, z) * safePow(1.0 - z, 1.8) / (0.26 + z * z * 2.1);
+#else
+    float r1 = clamp(1.0 - r2, 0.0, 1.0);
+    float radial = r1 * r1;
+    if (radial <= 1e-4) continue;
+    float omz = 1.0 - z;
+    float axial = smoothstep(0.015, 0.10, z) * (omz * omz) / (0.26 + z * z * 2.1);
+#endif
     vec3 wp = uCamPos + worldRd * t;
     float mist = uQuality >= 1 ? mist3D(wp * 0.085 + drift) : 1.0;
     float sh = 1.0;
@@ -735,7 +800,8 @@ void main() {
 
   // Subtle forward-scattering boost when viewing toward the light beam.
   float cosTheta = dot(worldRd, normalize(uConeDir));
-  float phase = 0.82 + 0.42 * safePow(max(-cosTheta, 0.0), 2.0);
+  float fwdScatter = max(-cosTheta, 0.0);
+  float phase = 0.82 + 0.42 * (fwdScatter * fwdScatter);
   float normPath = dt / max(uConeLen * 0.34, 1.0);
   float a = accum * normPath * phase * uIntensity;
   if (a <= 1e-5) discard;

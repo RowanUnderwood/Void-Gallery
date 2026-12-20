@@ -43,6 +43,7 @@ bool Renderer::init() {
     ok &= post.build("post", shaders::kPostVS, shaders::kPostFS);
     ok &= depth.build("depth", shaders::kDepthVS, shaders::kDepthFS);
     ok &= mazeDepth.build("mazeDepth", shaders::kMazeDepthVS, shaders::kDepthFS);
+    ok &= treeDepth.build("treeDepth", shaders::kTreeDepthVS, shaders::kDepthFS);
     ok &= present.build("present", shaders::kPresentVS, shaders::kPresentFS);
     if (!ok) return false;
 

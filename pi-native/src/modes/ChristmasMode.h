@@ -70,6 +70,7 @@ private:
     gl::Mesh ornamentsMesh_;
     gl::Mesh glassMesh_;
     gl::Mesh photoFramesMesh_;
+    gl::Mesh unitFrameBox_;
     std::vector<gl::Mesh> presentMeshes_;
 
     std::vector<TreePhotoSlot> pendingSlots_;
@@ -82,14 +83,19 @@ private:
     std::vector<GlobeFlake> globeFlakes_;
     float snowAcc_ = 0.0f;
 
-    // Camera director
+    // Camera director (critically damped Steadicam spring + smooth hero-photo dwell)
     CamShot shot_ = CamShot::Orbit;
     float shotTime_ = 0.0f;
     float shotDuration_ = 16.0f;
     float camAngle_ = 0.0f;
     int shotCorridor_ = 0;
+    int focusPhotoIdx_ = -1;
+    float focusTimer_ = 0.0f;
+    float focusDur_ = 5.5f;
     glm::vec3 smoothPos_{0.0f, 0.0f, 110.0f};
     glm::vec3 smoothLook_{0.0f, 4.0f, 0.0f};
+    glm::vec3 velPos_{0.0f};
+    glm::vec3 velLook_{0.0f};
     bool camInitialized_ = false;
 
     // Auto-regeneration timer

@@ -30,6 +30,18 @@ glm::mat4 lookAtRotation(const glm::vec3& eye, const glm::vec3& target) {
     return m;
 }
 
+// Critically damped spring damper: C1-continuous position and velocity (Steadicam feel, zero whip/overshoot).
+glm::vec3 smoothDamp(const glm::vec3& cur, const glm::vec3& target, glm::vec3& vel, float smoothTime, float dt) {
+    if (dt <= 1e-5f) return cur;
+    const float omega = 2.0f / std::max(smoothTime, 0.05f);
+    const float x = omega * dt;
+    const float expF = 1.0f / (1.0f + x + 0.48f * x * x + 0.235f * x * x * x);
+    const glm::vec3 diff = cur - target;
+    const glm::vec3 temp = (vel + diff * omega) * dt;
+    vel = (vel - temp * omega) * expF;
+    return target + (diff + temp) * expF;
+}
+
 void appendFrameBox(prim::Geometry& dst, const glm::mat4& xf, const glm::vec3& size, const glm::vec3& srgb,
                     float rough, float metal) {
     const prim::Geometry b = prim::box(size);
@@ -86,6 +98,7 @@ void ChristmasMode::enter() {
 
 void ChristmasMode::exit() {
     clearTree();
+    unitFrameBox_.release();
     ubo_.release();
     lightParticles_.release();
     snowParticles_.release();
@@ -125,6 +138,11 @@ void ChristmasMode::buildTree() {
     presentMeshes_.resize(tree_.presents.size());
     for (size_t i = 0; i < tree_.presents.size(); ++i)
         presentMeshes_[i].upload(tree_.presents[i].geo.verts, tree_.presents[i].geo.idx);
+    {
+        prim::Geometry fg;
+        appendFrameBox(fg, glm::mat4(1.0f), {1.0f, 1.0f, 1.0f}, tree_.theme.metal, 0.22f, 0.88f);
+        unitFrameBox_.upload(fg.verts, fg.idx);
+    }
 
     pendingSlots_ = tree_.photoSlots;
 
@@ -152,6 +170,10 @@ void ChristmasMode::buildTree() {
     shotTime_ = 0.0f;
     shotDuration_ = 16.0f;
     camAngle_ = frand() * 2.0f * kPi;
+    focusPhotoIdx_ = -1;
+    focusTimer_ = 0.0f;
+    velPos_ = glm::vec3(0.0f);
+    velLook_ = glm::vec3(0.0f);
     camInitialized_ = false;
     built_ = true;
 }
@@ -236,83 +258,114 @@ glm::mat4 ChristmasMode::photoMatrix(const PhotoItem& item) const {
 void ChristmasMode::updateCamera(float dt) {
     const float speed = static_cast<float>(ctx_.cfg.cur().cameraSpeed);
     shotTime_ += dt * speed;
-    camAngle_ += dt * speed * 0.24f;
+
+    // Integrate azimuth smoothly at a per-shot angular rate (NEVER multiply accumulated camAngle_ by
+    // different per-shot factors, which would teleport the target across the tree on shot transitions!).
+    const float angRate = shot_ == CamShot::Orbit        ? 0.20f
+                          : shot_ == CamShot::CanopyGlide ? 0.22f
+                          : shot_ == CamShot::InteriorFly ? 0.26f
+                                                          : 0.21f;
+    camAngle_ += dt * speed * angRate;
 
     if (shotTime_ >= shotDuration_) {
         shotTime_ = 0.0f;
+        focusPhotoIdx_ = -1;
+        focusTimer_ = 0.0f;
         const int next = (static_cast<int>(shot_) + 1) % static_cast<int>(CamShot::Count);
         shot_ = static_cast<CamShot>(next);
         if (shot_ == CamShot::Orbit) shotDuration_ = 16.0f;
-        else if (shot_ == CamShot::CanopyGlide) shotDuration_ = 15.0f;
+        else if (shot_ == CamShot::CanopyGlide) shotDuration_ = 16.0f;
         else if (shot_ == CamShot::InteriorFly) {
-            shotDuration_ = 12.0f;
+            shotDuration_ = 13.0f;
             if (!tree_.corridors.empty()) shotCorridor_ = (shotCorridor_ + 1) % static_cast<int>(tree_.corridors.size());
         } else {
-            shotDuration_ = 13.0f;
+            shotDuration_ = 14.0f;
         }
     }
 
     const float u = std::clamp(shotTime_ / std::max(shotDuration_, 1.0f), 0.0f, 1.0f);
-    const float midY = tree_.baseY + tree_.height * 0.46f;
+    const float midY = tree_.baseY + tree_.height * 0.45f;
     glm::vec3 wantPos(0.0f, midY, tree_.baseRadius * 2.7f);
     glm::vec3 wantLook(0.0f, midY, 0.0f);
 
     if (shot_ == CamShot::Orbit) {
-        const float r = tree_.baseRadius * (2.55f + 0.35f * std::sin(u * kPi * 2.0f));
-        const float y = midY + std::sin(u * kPi * 2.0f - kPi * 0.3f) * (tree_.height * 0.28f);
+        const float r = tree_.baseRadius * (2.55f + 0.30f * std::sin(u * kPi * 2.0f));
+        const float y = midY + std::sin(u * kPi * 2.0f - kPi * 0.3f) * (tree_.height * 0.26f);
         wantPos = {std::cos(camAngle_) * r, y, std::sin(camAngle_) * r};
-        wantLook = {0.0f, midY + std::sin(u * kPi) * 6.0f, 0.0f};
+        wantLook = {0.0f, midY + std::sin(u * kPi) * 5.0f, 0.0f};
     } else if (shot_ == CamShot::CanopyGlide) {
-        // Skim close along the outer decorated canopy and gently glance toward nearby photo ornaments/snow globes.
-        const float y = tree_.baseY + 8.0f + (0.12f + 0.72f * smoothstep01(u)) * (tree_.height - 16.0f);
-        const float r = tree_.canopyRadiusAt(y) + 14.5f;
-        wantPos = {std::cos(camAngle_ * 1.15f) * r, y, std::sin(camAngle_ * 1.15f) * r};
-        wantLook = {std::cos(camAngle_ * 1.15f) * (tree_.canopyRadiusAt(y) * 0.45f), y - 1.5f,
-                    std::sin(camAngle_ * 1.15f) * (tree_.canopyRadiusAt(y) * 0.45f)};
-        // Curator-style gentle gaze toward the closest photo ornament / mini snow globe in front of the glide
-        float bestD = 32.0f;
-        for (const auto& item : photos_) {
-            const glm::vec3 p = glm::vec3(photoMatrix(item)[3]);
-            const float d = glm::distance(wantPos, p);
-            if (d < bestD && d > 4.5f) {
-                bestD = d;
-                wantLook = glm::mix(wantLook, p, 0.65f);
+        // Gentle spiral close-up along the outer canopy with smooth single-hero-photo dwell (zero snapping!).
+        const float y = tree_.baseY + 8.0f + (0.14f + 0.68f * smoothstep01(u)) * (tree_.height - 16.0f);
+        const float r = tree_.canopyRadiusAt(y) + 16.5f;
+        wantPos = {std::cos(camAngle_) * r, y, std::sin(camAngle_) * r};
+        wantLook = {std::cos(camAngle_) * (tree_.canopyRadiusAt(y) * 0.42f), y - 1.2f,
+                    std::sin(camAngle_) * (tree_.canopyRadiusAt(y) * 0.42f)};
+
+        focusTimer_ += dt * speed;
+        if (focusPhotoIdx_ < 0 || focusPhotoIdx_ >= static_cast<int>(photos_.size()) || focusTimer_ >= focusDur_) {
+            focusPhotoIdx_ = -1;
+            focusTimer_ = 0.0f;
+            // Pick one well-positioned hero photo slightly ahead along our glide arc and dwell softly on it.
+            const glm::vec3 glideAhead(std::cos(camAngle_ + 0.22f) * r, y, std::sin(camAngle_ + 0.22f) * r);
+            float bestD = 30.0f;
+            for (int i = 0; i < static_cast<int>(photos_.size()); ++i) {
+                const glm::vec3 p = glm::vec3(photoMatrix(photos_[i])[3]);
+                const float d = glm::distance(glideAhead, p);
+                if (d < bestD && d > 8.0f) {
+                    bestD = d;
+                    focusPhotoIdx_ = i;
+                }
             }
+        }
+        if (focusPhotoIdx_ >= 0 && focusPhotoIdx_ < static_cast<int>(photos_.size())) {
+            const float fu = std::clamp(focusTimer_ / focusDur_, 0.0f, 1.0f);
+            // Smooth bell-curve weight: glides gently into focus, lingers, glides smoothly back out.
+            const float w = std::sin(kPi * fu) * std::sin(kPi * fu) * 0.55f;
+            const glm::vec3 p = glm::vec3(photoMatrix(photos_[focusPhotoIdx_])[3]);
+            wantLook = glm::mix(wantLook, p, w);
         }
     } else if (shot_ == CamShot::InteriorFly) {
         // Collision-safe flight inside the open radial corridor between vertical branch tiers.
         const TreeFlyCorridor cor =
-            tree_.corridors.empty() ? TreeFlyCorridor{midY, tree_.trunkBaseR + 5.5f, tree_.baseRadius * 0.65f}
+            tree_.corridors.empty() ? TreeFlyCorridor{midY, tree_.trunkBaseR + 5.8f, tree_.baseRadius * 0.65f}
                                     : tree_.corridors[shotCorridor_ % tree_.corridors.size()];
-        const float rSafe = std::clamp(glm::mix(cor.rInner, cor.rOuter, 0.55f + 0.25f * std::sin(u * kPi * 2.0f)),
-                                       tree_.trunkBaseR + 5.0f, std::max(tree_.trunkBaseR + 6.0f, cor.rOuter));
-        const float a = camAngle_ * 1.25f;
-        wantPos = {std::cos(a) * rSafe, cor.y + std::sin(u * kPi * 2.0f) * 1.8f, std::sin(a) * rSafe};
-        // Look ahead along the curved bough tunnel and slightly outward through lights & hanging photos
-        const float aAhead = a + 0.55f;
-        wantLook = {std::cos(aAhead) * (rSafe + 10.0f), cor.y + 1.5f, std::sin(aAhead) * (rSafe + 10.0f)};
-    } else {  // LowAscent: rise from below the floating presents & skirt up to the glowing topper
+        const float rSafe = std::clamp(glm::mix(cor.rInner, cor.rOuter, 0.58f + 0.20f * std::sin(u * kPi * 2.0f)),
+                                       tree_.trunkBaseR + 5.5f, std::max(tree_.trunkBaseR + 6.5f, cor.rOuter));
+        wantPos = {std::cos(camAngle_) * rSafe, cor.y + std::sin(u * kPi * 2.0f) * 1.4f, std::sin(camAngle_) * rSafe};
+        const float aAhead = camAngle_ + 0.55f;
+        wantLook = {std::cos(aAhead) * (rSafe + 11.0f), cor.y + 1.2f, std::sin(aAhead) * (rSafe + 11.0f)};
+    } else {  // LowAscent: rise gracefully from below the floating presents & skirt up to the glowing topper
         const float s = smoothstep01(u);
-        const float y = glm::mix(tree_.baseY - 12.0f, tree_.topperPos.y + 6.0f, s);
-        const float r = glm::mix(tree_.baseRadius * 1.55f, 24.0f, s);
-        const float a = camAngle_ * 1.1f;
-        wantPos = {std::cos(a) * r, y, std::sin(a) * r};
-        wantLook = {0.0f, glm::mix(tree_.baseY + 8.0f, tree_.topperPos.y, std::pow(s, 0.7f)), 0.0f};
+        const float y = glm::mix(tree_.baseY - 15.0f, tree_.topperPos.y + 6.0f, s);
+        const float r = glm::mix(tree_.baseRadius * 1.65f, 25.0f, s);
+        wantPos = {std::cos(camAngle_) * r, y, std::sin(camAngle_) * r};
+        wantLook = {0.0f, glm::mix(tree_.baseY - 4.0f, tree_.topperPos.y, std::pow(s, 0.72f)), 0.0f};
     }
 
     // Subtle mouse parallax offset
-    wantPos.x += ctx_.mouse.x * 12.0f;
-    wantPos.y += ctx_.mouse.y * 8.0f;
+    wantPos.x += ctx_.mouse.x * 10.0f;
+    wantPos.y += ctx_.mouse.y * 7.0f;
 
     if (!camInitialized_) {
         smoothPos_ = wantPos;
         smoothLook_ = wantLook;
+        velPos_ = glm::vec3(0.0f);
+        velLook_ = glm::vec3(0.0f);
         camInitialized_ = true;
     } else {
-        const float kPos = 1.0f - std::exp(-dt * 2.2f);
-        const float kLook = 1.0f - std::exp(-dt * 3.0f);
-        smoothPos_ = glm::mix(smoothPos_, wantPos, kPos);
-        smoothLook_ = glm::mix(smoothLook_, wantLook, kLook);
+        // Critically damped Steadicam smoothing: zero sudden jerks or shot-boundary whips.
+        smoothPos_ = smoothDamp(smoothPos_, wantPos, velPos_, 1.55f, dt);
+        smoothLook_ = smoothDamp(smoothLook_, wantLook, velLook_, 1.75f, dt);
+        // Never allow any transition arc to clip through the solid trunk.
+        if (smoothPos_.y >= tree_.baseY - 6.0f && smoothPos_.y <= tree_.topperPos.y) {
+            const float minR = tree_.trunkBaseR + 5.2f;
+            const float rXZ = std::sqrt(smoothPos_.x * smoothPos_.x + smoothPos_.z * smoothPos_.z);
+            if (rXZ < minR) {
+                const float ang = rXZ > 1e-4f ? std::atan2(smoothPos_.z, smoothPos_.x) : camAngle_;
+                smoothPos_.x = std::cos(ang) * minR;
+                smoothPos_.z = std::sin(ang) * minR;
+            }
+        }
     }
 
     ctx_.cam.pos = smoothPos_;
@@ -398,7 +451,11 @@ void ChristmasMode::update(float dt, float time) {
     // Populate twinkling tree lights + mini snow-globe micro-snow as transient billboard particles.
     lightParticles_.update(dt);
     const float audioBoost = 1.0f + ctx_.audioEnergy * static_cast<float>(ctx_.cfg.globals.pi.audioSensitivity) * 0.7f;
+    const glm::vec3 camPos = ctx_.cam.pos;
+    const glm::vec3 camFwd = ctx_.cam.forward();
     for (const auto& b : tree_.bulbs) {
+        const glm::vec3 toB = b.pos - camPos;
+        if (glm::dot(toB, camFwd) < -1.5f) continue;  // behind camera
         float tw = 1.0f;
         if (tree_.lightStyle == TreeLightStyle::Cascade) {
             const float w = 0.5f + 0.5f * std::sin(time_ * 3.8f - b.cascadeOrder * 9.5f + b.phase);
@@ -409,9 +466,13 @@ void ChristmasMode::update(float dt, float time) {
         } else {
             tw = 0.72f + 0.28f * std::sin(time_ * b.freq + b.phase);
         }
+        // Limit close-up angular inflation so nearby bulbs stay crisp fairy points instead of huge overlapping quads.
+        const float dCam = glm::length(toB);
+        const float nearCap = caps::kDesktop ? std::clamp(dCam / 14.0f, 0.42f, 1.0f)
+                                             : std::clamp(dCam / 24.0f, 0.28f, 1.0f);
         fx::Particle p;
         p.pos = b.pos;
-        p.size0 = p.size1 = b.size * (0.85f + 0.25f * tw);
+        p.size0 = p.size1 = b.size * (0.85f + 0.25f * tw) * nearCap;
         p.c0 = p.c1 = glm::vec4(b.color, std::clamp(tw * audioBoost, 0.2f, 1.0f));
         p.hdrBoost = (b.starFlare ? 3.8f : 2.6f) * audioBoost;
         p.sprite = b.starFlare ? fx::Sprite::Star : fx::Sprite::Dot;
@@ -457,7 +518,50 @@ void ChristmasMode::render() {
                                   : ambBase;
     const float audioGlow = 1.0f + ctx_.audioEnergy * static_cast<float>(pi.audioSensitivity) * 0.45f;
 
-    // 1. Opaque foliage (gentle breeze sway) + opaque/metallic/glitter ornaments + skirt + photo frames + bobbing presents
+    // Precompute dynamic transforms for presents and PresentTag backing frames once per frame.
+    std::vector<glm::mat4> presentMats(presentMeshes_.size());
+    for (size_t i = 0; i < presentMeshes_.size(); ++i) presentMats[i] = presentMatrix(i);
+    std::vector<glm::mat4> tagFrameMats;
+    if (!unitFrameBox_.empty()) {
+        for (const auto& item : photos_) {
+            if (item.slot.presentIndex < 0) continue;
+            tagFrameMats.push_back(glm::scale(photoMatrix(item), {item.w + 0.44f, item.h + 0.44f, 0.18f}));
+        }
+    }
+
+    // 0. Opaque depth pre-pass with back-face culling: eliminates 6-10x fragment overdraw on close-ups!
+    glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    {
+        auto& dp = ctx_.gfx.treeDepth;
+        dp.use();
+        dp.set("uView", cam.view());
+        dp.set("uProj", cam.proj());
+        dp.set("uTime", time_);
+        dp.set("uModel", glm::mat4(1.0f));
+        dp.set("uSway", 0.32f);
+        foliageMesh_.draw();
+        dp.set("uSway", 0.0f);
+        ornamentsMesh_.draw();
+        if (!photoFramesMesh_.empty()) photoFramesMesh_.draw();
+        ctx_.gfx.drawCalls += 3;
+        for (size_t i = 0; i < presentMeshes_.size(); ++i) {
+            dp.set("uModel", presentMats[i]);
+            presentMeshes_[i].draw();
+            ++ctx_.gfx.drawCalls;
+        }
+        for (const auto& fm : tagFrameMats) {
+            dp.set("uModel", fm);
+            unitFrameBox_.draw();
+            ++ctx_.gfx.drawCalls;
+        }
+    }
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    // 1. Opaque foliage (gentle breeze sway) + ornaments + skirt + photo frames + bobbing presents (Early-Z 1x fill!)
     auto& tsh = ctx_.gfx.tree;
     tsh.use();
     tsh.set("uView", cam.view());
@@ -470,9 +574,7 @@ void ChristmasMode::render() {
     tsh.set("uEmissiveScale", audioGlow);
     tsh.set("uHdrOut", ctx_.gfx.hdrOut ? 1 : 0);
 
-    glDisable(GL_BLEND);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_FALSE);
 
     tsh.set("uModel", glm::mat4(1.0f));
     tsh.set("uSway", 0.32f);
@@ -483,10 +585,16 @@ void ChristmasMode::render() {
     ctx_.gfx.drawCalls += 3;
 
     for (size_t i = 0; i < presentMeshes_.size(); ++i) {
-        tsh.set("uModel", presentMatrix(i));
+        tsh.set("uModel", presentMats[i]);
         presentMeshes_[i].draw();
         ++ctx_.gfx.drawCalls;
     }
+    for (const auto& fm : tagFrameMats) {
+        tsh.set("uModel", fm);
+        unitFrameBox_.draw();
+        ++ctx_.gfx.drawCalls;
+    }
+    glDepthMask(GL_TRUE);
 
     // 2. Framed photo ornaments, snow-globe interior photos, polaroids & present photo tags (illuminated by tree lights!)
     auto& csh = ctx_.gfx.card;
@@ -535,6 +643,7 @@ void ChristmasMode::render() {
                 ctx_.sampleAccentSum += item.tex->avgColor;
                 ++ctx_.sampleAccentCount;
             }
+            if (glm::dot(to, camFwd) < -std::max(item.w, item.h)) continue;  // behind camera
             const float align = d > 1e-3f ? glm::dot(to / d, camFwd) : 0.0f;
             if (align > 0.6f && d < bestFrontScore) {
                 bestFrontScore = d;
@@ -546,14 +655,17 @@ void ChristmasMode::render() {
                 if (lt) texId = lt;
             }
             glBindTexture(GL_TEXTURE_2D, texId);
-            // Draw both front and slightly recessed back faces so hanging photo ornaments look solid from inside the tree!
+            // Draw only the camera-facing side of the double-sided keepsake photo (halves photo draw calls & fill).
             const float offZ = item.slot.kind == TreePhotoSlot::Kind::SnowGlobe ? 0.09f : 0.15f;
-            csh.set("uModel", glm::scale(glm::translate(baseM, {0, 0, offZ}), {item.w, item.h, 1.0f}));
+            const glm::vec3 faceZ = glm::vec3(baseM[2]);
+            if (glm::dot(faceZ, cam.pos - wp) >= 0.0f) {
+                csh.set("uModel", glm::scale(glm::translate(baseM, {0, 0, offZ}), {item.w, item.h, 1.0f}));
+            } else {
+                csh.set("uModel", glm::scale(glm::rotate(glm::translate(baseM, {0, 0, -offZ}), kPi, {0, 1, 0}),
+                                             {item.w, item.h, 1.0f}));
+            }
             ctx_.gfx.quad.draw();
-            csh.set("uModel", glm::scale(glm::rotate(glm::translate(baseM, {0, 0, -offZ}), kPi, {0, 1, 0}),
-                                         {item.w, item.h, 1.0f}));
-            ctx_.gfx.quad.draw();
-            ctx_.gfx.drawCalls += 2;
+            ++ctx_.gfx.drawCalls;
         }
     }
     if (frontTex) {
@@ -561,42 +673,51 @@ void ChristmasMode::render() {
         ctx_.frontLabel = frontTex->label.empty() ? frontTex->key : frontTex->label;
     }
 
-    // 3. Translucent blown-glass & crystal pass (mini snow globe domes, icicles, crystal snowflakes)
+    // 3. Translucent blown-glass & crystal pass (front-face shell only for clean crystal look & 2x less overdraw)
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
     tsh.use();
     tsh.set("uModel", glm::mat4(1.0f));
     tsh.set("uSway", 0.0f);
     glassMesh_.draw();
     ++ctx_.gfx.drawCalls;
+    glDisable(GL_CULL_FACE);
 
     // 4. Subtle volumetric light shaft emanating downward from the glowing tree topper
     const float volScale = static_cast<float>(pi.volumetricIntensity);
     if (pi.volumetricLights && volScale > 0.001f) {
-        const GLuint depthTex = ctx_.target ? ctx_.target->snapshotDepth() : 0;
-        const int tw = ctx_.target ? ctx_.target->width() : ctx_.screenW;
-        const int th = ctx_.target ? ctx_.target->height() : ctx_.screenH;
-        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-        VolumetricConeParams vp;
-        vp.origin = tree_.topperPos + glm::vec3(0.0f, 2.0f, 0.0f);
-        vp.dir = {0.0f, -1.0f, 0.0f};
-        vp.halfAngle = 0.42f;
-        vp.length = tree_.height * 0.58f;
-        vp.linearColor = srgbToLinear(glm::mix(hexColor(0xffe6a6), tree_.theme.metal, 0.35f));
-        vp.intensity = 0.042f * volScale * audioGlow;
-        vp.time = time_;
-        vp.fogDensity = fog;
-        vp.quality = std::min(pi.volumetricQuality, 1);  // smooth raymarched mist halo
-        vp.sceneDepthTex = depthTex;
-        vp.targetW = tw;
-        vp.targetH = th;
-        ctx_.gfx.drawVolumetricCone(vp, cam);
+        // On Pi, smoothly fade the topper beam out if the camera dives right into/through the crown
+        // so full-screen cone overdraw never spikes frame time during the CanopyGlide -> InteriorFly dive.
+        const float crownDist = glm::length(cam.pos - (tree_.topperPos + glm::vec3(0.0f, -tree_.height * 0.14f, 0.0f)));
+        const float proxFade = caps::kDesktop ? 1.0f : std::clamp((crownDist - 26.0f) / 16.0f, 0.0f, 1.0f);
+        if (proxFade > 0.005f) {
+            const GLuint depthTex = ctx_.target ? ctx_.target->snapshotDepth() : 0;
+            const int tw = ctx_.target ? ctx_.target->width() : ctx_.screenW;
+            const int th = ctx_.target ? ctx_.target->height() : ctx_.screenH;
+            glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+            VolumetricConeParams vp;
+            vp.origin = tree_.topperPos + glm::vec3(0.0f, 2.0f, 0.0f);
+            vp.dir = {0.0f, -1.0f, 0.0f};
+            vp.halfAngle = caps::kDesktop ? 0.42f : 0.28f;
+            vp.length = tree_.height * (caps::kDesktop ? 0.58f : 0.34f);
+            vp.linearColor = srgbToLinear(glm::mix(hexColor(0xffe6a6), tree_.theme.metal, 0.35f));
+            vp.intensity = 0.042f * volScale * audioGlow * proxFade;
+            vp.time = time_;
+            vp.fogDensity = fog;
+            vp.quality = caps::kDesktop ? std::min(pi.volumetricQuality, 1) : 0;
+            vp.sceneDepthTex = depthTex;
+            vp.targetW = tw;
+            vp.targetH = th;
+            ctx_.gfx.drawVolumetricCone(vp, cam);
+        }
     }
 
     // 5. Twinkling string/fairy/cluster/cascade bulbs + snow-globe micro-snow + falling void snow
     lightParticles_.draw(ctx_.gfx.particle, cam.view(), cam.proj(), fog, ctx_.gfx.fogColor, ctx_.gfx.hdrOut,
-                         glm::vec2(0.0f), 3.0f);
+                         glm::vec2(0.0f), caps::kDesktop ? 3.0f : 5.5f);
     if (pi.dustMotes && snowParticles_.count() > 0) {
         snowParticles_.draw(ctx_.gfx.particle, cam.view(), cam.proj(), fog, ctx_.gfx.fogColor, ctx_.gfx.hdrOut,
                             glm::vec2(0.0f), 8.0f);

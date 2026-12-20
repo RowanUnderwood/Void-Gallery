@@ -142,7 +142,7 @@ prim::Geometry makeTorus(float R, float r, int majorSegs, int minorSegs) {
     for (uint32_t i = 0; i < static_cast<uint32_t>(majorSegs); ++i)
         for (uint32_t j = 0; j < static_cast<uint32_t>(minorSegs); ++j) {
             const uint32_t a = i * stride + j, b = (i + 1) * stride + j, c = b + 1, d = a + 1;
-            g.idx.insert(g.idx.end(), {a, b, c, a, c, d});
+            g.idx.insert(g.idx.end(), {a, c, b, a, d, c});
         }
     return g;
 }
@@ -167,6 +167,7 @@ mat4 segmentTransform(const vec3& p0, const vec3& p1, float radius) {
 
 // Reusable cached primitive shapes for fast procedural tree assembly.
 struct ShapeCache {
+    prim::Geometry sphereTiny = prim::sphere(1.0f, 6, 4);
     prim::Geometry sphereLo = prim::sphere(1.0f, 10, 7);
     prim::Geometry sphereHi = prim::sphere(1.0f, 14, 10);
     prim::Geometry cube = prim::box({1, 1, 1});
@@ -175,14 +176,15 @@ struct ShapeCache {
     prim::Geometry cone6 = makeFrustum(1.0f, 0.0f, 1.0f, 6, true, false);
     prim::Geometry cone10 = makeFrustum(1.0f, 0.0f, 1.0f, 10, true, false);
     prim::Geometry octa = prim::octahedron(1.0f);
+    prim::Geometry ringLo = makeTorus(1.0f, 0.16f, 10, 4);
     prim::Geometry ring = makeTorus(1.0f, 0.16f, 14, 5);
     prim::Geometry finial = makeLathe(
         {{0.0f, -1.65f}, {0.10f, -1.15f}, {0.22f, -0.75f}, {0.52f, -0.35f}, {0.58f, -0.05f},
          {0.34f, 0.28f}, {0.42f, 0.58f},  {0.20f, 0.92f},  {0.24f, 1.15f},  {0.0f, 1.30f}},
         12);
     prim::Geometry bell = makeLathe(
-        {{0.0f, 0.90f}, {0.32f, 0.80f}, {0.44f, 0.45f}, {0.56f, -0.15f}, {0.78f, -0.68f},
-         {0.86f, -0.82f}, {0.72f, -0.82f}, {0.50f, -0.25f}},
+        {{0.50f, -0.25f}, {0.72f, -0.82f}, {0.86f, -0.82f}, {0.78f, -0.68f},
+         {0.56f, -0.15f}, {0.44f, 0.45f},  {0.32f, 0.80f},  {0.0f, 0.90f}},
         14);
     prim::Geometry icicle = makeLathe(
         {{0.0f, -1.8f}, {0.07f, -1.2f}, {0.14f, -0.65f}, {0.11f, -0.35f},
@@ -436,15 +438,136 @@ void addBotanical(prim::Geometry& out, const vec3& pos, float sc, float yaw) {
     stamp(out, shapes().cyl8, xf * T(0, -sc * 0.45f, sc * 0.14f) * RZ(0.55f) * S(sc * 0.12f, sc * 1.4f, sc * 0.12f), bark);
 }
 
-void addRibbonBow(prim::Geometry& out, const vec3& pos, float sc, float yaw, const vec3& color) {
-    MatProps satin{color, 0.42f, 0.12f, 0.0f};
+void addRibbonBow(prim::Geometry& out, const vec3& pos, float sc, float yaw, const vec3& color,
+                  const vec3& trimColor, bool hi = true) {
+    MatProps satin{color, 0.36f, 0.14f, 0.08f};
+    MatProps trim{trimColor, 0.20f, 0.90f, 0.22f};
     const mat4 xf = T(pos) * RY(yaw);
-    // Two puffy loops + center knot + two hanging tails
-    stamp(out, shapes().ring, xf * T(sc * 0.72f, sc * 0.15f, 0) * RX(kPi * 0.5f) * RZ(0.25f) * S(sc * 0.72f, sc * 0.42f, sc * 0.48f), satin);
-    stamp(out, shapes().ring, xf * T(-sc * 0.72f, sc * 0.15f, 0) * RX(kPi * 0.5f) * RZ(-0.25f) * S(sc * 0.72f, sc * 0.42f, sc * 0.48f), satin);
-    stamp(out, shapes().sphereLo, xf * S(sc * 0.28f), satin);
-    stamp(out, shapes().cube, xf * T(sc * 0.42f, -sc * 0.95f, 0) * RZ(0.24f) * S(sc * 0.34f, sc * 1.65f, sc * 0.07f), satin);
-    stamp(out, shapes().cube, xf * T(-sc * 0.42f, -sc * 0.95f, 0) * RZ(-0.24f) * S(sc * 0.34f, sc * 1.65f, sc * 0.07f), satin);
+    const auto& loopRing = hi ? shapes().ring : shapes().ringLo;
+    const auto& knotSph = hi ? shapes().sphereLo : shapes().sphereTiny;
+    // Four-loop layered satin bow (two wide outer loops + two inner loops) + pinched center knot
+    for (float side : {-1.0f, 1.0f}) {
+        stamp(out, loopRing,
+              xf * T(side * sc * 0.68f, sc * 0.16f, 0.0f) * RX(kPi * 0.5f) * RZ(side * 0.26f) *
+                  S(sc * 0.66f, sc * 0.38f, sc * 0.44f),
+              satin);
+        stamp(out, loopRing,
+              xf * T(side * sc * 0.46f, sc * 0.32f, sc * 0.14f) * RX(kPi * 0.5f) * RZ(side * 0.45f) *
+                  S(sc * 0.44f, sc * 0.28f, sc * 0.34f),
+              satin);
+        // Gently curving twin ribbon tails (two angled segments per tail for natural drape)
+        const vec3 t0(side * sc * 0.16f, -sc * 0.10f, sc * 0.04f);
+        const vec3 t1(side * sc * 0.48f, -sc * 0.88f, sc * 0.16f);
+        const vec3 t2(side * sc * 0.64f, -sc * 1.65f, sc * 0.04f);
+        stamp(out, shapes().cube, xf * segmentTransform(t0, t1, sc * 0.15f) * S(1.4f, 1.0f, 0.24f), satin);
+        stamp(out, shapes().cube, xf * segmentTransform(t1, t2, sc * 0.14f) * S(1.3f, 1.0f, 0.22f), satin);
+    }
+    stamp(out, knotSph, xf * S(sc * 0.30f, sc * 0.26f, sc * 0.26f), satin);
+    stamp(out, loopRing, xf * RY(kPi * 0.5f) * S(sc * 0.26f, sc * 0.26f, sc * 0.26f), trim);
+}
+
+// Continuous vertex-welded satin ribbon strip with wired metallic edge piping along any 3D curve.
+void addContinuousRibbon(prim::Geometry& out, const std::vector<vec3>& pts, const std::vector<float>& widths,
+                         const MatProps& satin, const MatProps& edgeTrim) {
+    if (pts.size() < 2 || pts.size() != widths.size()) return;
+    const size_t n = pts.size();
+    std::vector<vec3> topEdge(n), botEdge(n), nrms(n);
+    for (size_t i = 0; i < n; ++i) {
+        const vec3 p = pts[i];
+        const vec3 pPrev = pts[i > 0 ? i - 1 : 0];
+        const vec3 pNext = pts[i + 1 < n ? i + 1 : n - 1];
+        vec3 tang = pNext - pPrev;
+        const float tl = glm::length(tang);
+        tang = tl > 1e-5f ? tang / tl : vec3(1, 0, 0);
+        // Outward radial normal with gentle organic wave/twist so the satin catches light smoothly.
+        vec3 rad(p.x, 0.0f, p.z);
+        const float rl = glm::length(rad);
+        rad = rl > 1e-4f ? rad / rl : vec3(0, 0, 1);
+        const float twist = std::sin(static_cast<float>(i) * 0.38f) * 0.28f;
+        vec3 b = glm::cross(rad, tang);
+        const float bl = glm::length(b);
+        b = bl > 1e-5f ? b / bl : vec3(0, 1, 0);
+        if (b.y < 0.0f) b = -b;
+        const vec3 nrm = glm::normalize(rad * std::cos(twist) + b * std::sin(twist));
+        const vec3 widthDir = glm::normalize(glm::cross(tang, nrm));
+        const float hw = widths[i] * 0.5f;
+        topEdge[i] = p + widthDir * hw;
+        botEdge[i] = p - widthDir * hw;
+        nrms[i] = nrm;
+    }
+
+    auto emitStrip = [&](const std::vector<vec3>& edgeA, const std::vector<vec3>& edgeB, const MatProps& mp,
+                         float normalSign) {
+        const uint32_t base = static_cast<uint32_t>(out.verts.size());
+        const vec2 uv(mp.rough, mp.metal);
+        const vec4 col(mp.srgb, mp.code);
+        out.verts.reserve(out.verts.size() + n * 2);
+        for (size_t i = 0; i < n; ++i) {
+            const vec3 nn = nrms[i] * normalSign;
+            const vec3 off = nn * 0.03f;  // subtle physical thickness prevents front/back z-fighting
+            out.verts.push_back({edgeA[i] + off, nn, uv, col});
+            out.verts.push_back({edgeB[i] + off, nn, uv, col});
+        }
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const uint32_t a = base + static_cast<uint32_t>(i * 2);
+            const uint32_t b = a + 1, c = a + 2, d = a + 3;
+            if (normalSign > 0.0f) out.idx.insert(out.idx.end(), {a, c, b, b, c, d});
+            else out.idx.insert(out.idx.end(), {a, b, c, b, d, c});
+        }
+    };
+
+    // Main satin ribbon band (front & back faces with physical thickness)
+    emitStrip(topEdge, botEdge, satin, 1.0f);
+    emitStrip(topEdge, botEdge, satin, -1.0f);
+
+    // Metallic wired-edge gold/silver trim piping along top & bottom edges
+    std::vector<vec3> topInner(n), botInner(n);
+    for (size_t i = 0; i < n; ++i) {
+        topInner[i] = glm::mix(topEdge[i], botEdge[i], 0.14f);
+        botInner[i] = glm::mix(botEdge[i], topEdge[i], 0.14f);
+    }
+    emitStrip(topEdge, topInner, edgeTrim, 1.05f);
+    emitStrip(botInner, botEdge, edgeTrim, 1.05f);
+}
+
+// Continuous smooth cylindrical garland tube along a 3D curve (no gaps or stair-stepped joints).
+void addContinuousTube(prim::Geometry& out, const std::vector<vec3>& pts, const std::vector<float>& radii, int segs,
+                       const MatProps& mp) {
+    if (pts.size() < 2 || pts.size() != radii.size()) return;
+    const size_t n = pts.size();
+    const uint32_t base = static_cast<uint32_t>(out.verts.size());
+    const vec2 uv(mp.rough, mp.metal);
+    const vec4 col(mp.srgb, mp.code);
+    out.verts.reserve(out.verts.size() + n * static_cast<size_t>(segs + 1));
+
+    vec3 prevU(0, 1, 0);
+    for (size_t i = 0; i < n; ++i) {
+        const vec3 pPrev = pts[i > 0 ? i - 1 : 0];
+        const vec3 pNext = pts[i + 1 < n ? i + 1 : n - 1];
+        vec3 tang = pNext - pPrev;
+        const float tl = glm::length(tang);
+        tang = tl > 1e-5f ? tang / tl : vec3(1, 0, 0);
+        // Parallel-transport frame so the tube never twists awkwardly
+        vec3 u = prevU - tang * glm::dot(prevU, tang);
+        if (glm::length(u) < 1e-4f) u = glm::cross(tang, std::abs(tang.y) < 0.9f ? vec3(0, 1, 0) : vec3(1, 0, 0));
+        u = glm::normalize(u);
+        const vec3 v = glm::cross(tang, u);
+        prevU = u;
+        const float r = radii[i];
+        for (int s = 0; s <= segs; ++s) {
+            const float a = 2.0f * kPi * s / segs;
+            const vec3 nrm = u * std::cos(a) + v * std::sin(a);
+            out.verts.push_back({pts[i] + nrm * r, nrm, uv, col});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(segs + 1);
+    for (size_t i = 0; i + 1 < n; ++i) {
+        for (uint32_t s = 0; s < static_cast<uint32_t>(segs); ++s) {
+            const uint32_t a = base + static_cast<uint32_t>(i) * stride + s;
+            const uint32_t b = a + 1, c = a + stride, d = c + 1;
+            out.idx.insert(out.idx.end(), {a, b, c, b, d, c});
+        }
+    }
 }
 
 void addTopper(prim::Geometry& ornaments, prim::Geometry& glass, TreeTopper kind, const vec3& pos,
@@ -467,8 +590,8 @@ void addTopper(prim::Geometry& ornaments, prim::Geometry& glass, TreeTopper kind
         stamp(ornaments, shapes().cone6, T(pos) * RX(kPi * 0.5f) * T(0, 2.2f, 0) * S(0.95f, 4.2f, 0.95f), gold);
         stamp(ornaments, shapes().cone6, T(pos) * RX(-kPi * 0.5f) * T(0, 2.2f, 0) * S(0.95f, 4.2f, 0.95f), gold);
         if (kind == TreeTopper::RibbonStar) {
-            addRibbonBow(ornaments, pos + vec3(0, -4.2f, 1.2f), 3.2f, 0.0f, th.primary);
-            addRibbonBow(ornaments, pos + vec3(0, -4.2f, -1.2f), 3.2f, kPi, th.primary);
+            addRibbonBow(ornaments, pos + vec3(0, -4.2f, 1.2f), 3.0f, 0.0f, th.primary, th.metal);
+            addRibbonBow(ornaments, pos + vec3(0, -4.2f, -1.2f), 3.0f, kPi, th.primary, th.metal);
         }
     } else if (kind == TreeTopper::Snowflake) {
         addSnowflake(glass, pos, 6.4f, 0.0f, crystal);
@@ -483,69 +606,103 @@ void addTopper(prim::Geometry& ornaments, prim::Geometry& glass, TreeTopper kind
     stamp(ornaments, shapes().cyl12, T(pos + vec3(0, -5.0f, 0)) * S(1.1f, 3.6f, 1.1f), gold);
 }
 
-void addFloatingSkirt(prim::Geometry& ornaments, float baseY, float baseRadius, const TreeTheme& th) {
-    const float skirtR = baseRadius * 0.68f;
-    const float skirtY = baseY - 3.0f;
-    // Gently draped conical velvet skirt with scalloped gold trim
+void addFloatingSkirt(prim::Geometry& ornaments, float baseY, float baseRadius, const TreeTheme& th, bool hi) {
+    const float skirtR = baseRadius * 0.72f;
+    // Positioned cleanly below the lowest drooping boughs so branches and presents never clip it.
+    const float skirtY = baseY - 6.0f;
     const prim::Geometry skirtGeo = makeLathe(
-        {{3.8f, 1.6f}, {skirtR * 0.38f, 0.9f}, {skirtR * 0.72f, 0.1f}, {skirtR * 0.96f, -0.9f},
-         {skirtR, -1.25f}, {skirtR * 0.96f, -1.45f}, {3.8f, 0.5f}},
-        28);
-    stamp(ornaments, skirtGeo, T(0, skirtY, 0), {th.skirt, 0.82f, 0.04f, 0.0f});
+        {{3.8f, 0.35f}, {skirtR * 0.96f, -1.52f}, {skirtR, -1.20f}, {skirtR * 0.96f, -0.85f},
+         {skirtR * 0.72f, 0.15f}, {skirtR * 0.38f, 1.0f}, {3.8f, 1.8f}},
+        hi ? 32 : 22);
+    stamp(ornaments, skirtGeo, T(0, skirtY, 0), {th.skirt, 0.84f, 0.04f, 0.0f});
     // Metallic trim ring + decorative embroidered studs around the perimeter
-    MatProps trim{th.skirtTrim, 0.24f, 0.88f, 0.30f};
-    stamp(ornaments, shapes().ring, T(0, skirtY - 1.15f, 0) * S(skirtR * 0.99f, 1.6f, skirtR * 0.99f), trim);
+    MatProps trim{th.skirtTrim, 0.22f, 0.88f, 0.28f};
+    stamp(ornaments, shapes().ring, T(0, skirtY - 1.22f, 0) * S(skirtR * 1.005f, 1.5f, skirtR * 1.005f), trim);
     const int studs = 16;
     for (int i = 0; i < studs; ++i) {
         const float a = 2.0f * kPi * i / studs;
         stamp(ornaments, shapes().octa,
-              T(std::cos(a) * skirtR * 0.85f, skirtY - 0.35f, std::sin(a) * skirtR * 0.85f) * S(0.85f, 0.45f, 0.85f),
+              T(std::cos(a) * skirtR * 0.84f, skirtY - 0.15f, std::sin(a) * skirtR * 0.84f) * S(0.82f, 0.42f, 0.82f),
               trim);
     }
-    // Turned brass stand collar gripping the trunk
-    stamp(ornaments, shapes().cyl12, T(0, skirtY + 2.2f, 0) * S(4.8f, 3.2f, 4.8f), {th.metal, 0.26f, 0.88f, 0.0f});
+    // Turned brass stand collar gripping the trunk cleanly
+    stamp(ornaments, shapes().cyl12, T(0, skirtY + 2.6f, 0) * S(4.7f, 3.6f, 4.7f), {th.metal, 0.24f, 0.88f, 0.0f});
 }
 
 void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bool hi) {
     const int count = hi ? ri(rng, 6, 8) : ri(rng, 4, 6);
-    const float ringR = tree.baseRadius * 0.64f;
-    const float yBase = tree.baseY - 7.8f;
+    const float ringR = tree.baseRadius * 0.68f;
+    // Hover cleanly beneath the floating skirt (skirt bottom is at baseY - 7.5f) with zero clipping.
+    const float yBase = tree.baseY - 14.5f;
+    std::vector<std::pair<vec3, float>> placed;
+
     for (int i = 0; i < count; ++i) {
-        const float a = (2.0f * kPi * i / count) + rf(rng, -0.22f, 0.22f);
-        const float rad = ringR * rf(rng, 0.72f, 1.18f);
         TreePresent p;
-        p.size = {rf(rng, 5.2f, 8.6f), rf(rng, 4.2f, 7.2f), rf(rng, 5.2f, 8.6f)};
-        p.basePos = {std::cos(a) * rad, yBase - rf(rng, 0.0f, 3.2f), std::sin(a) * rad};
+        p.size = {rf(rng, 5.4f, 8.2f), rf(rng, 4.2f, 6.6f), rf(rng, 5.4f, 8.2f)};
+        const float boundR = 0.5f * glm::length(p.size) + 1.4f;
+
+        // Pick a non-overlapping position around the halo below the skirt.
+        float chosenA = 2.0f * kPi * i / count;
+        vec3 chosenPos(0.0f);
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            const float a = (2.0f * kPi * i / count) + rf(rng, -0.18f, 0.18f) + attempt * 0.11f;
+            const float rad = ringR * rf(rng, 0.78f, 1.18f);
+            const vec3 cand(std::cos(a) * rad, yBase - rf(rng, 0.0f, 3.6f), std::sin(a) * rad);
+            bool ok = true;
+            for (const auto& [op, orad] : placed)
+                if (glm::distance(cand, op) < boundR + orad) {
+                    ok = false;
+                    break;
+                }
+            if (ok || attempt == 15) {
+                chosenA = a;
+                chosenPos = cand;
+                break;
+            }
+        }
+        placed.push_back({chosenPos, boundR});
+        p.basePos = chosenPos;
         p.rotY = rf(rng, 0.0f, 2.0f * kPi);
         p.bobPhase = rf(rng, 0.0f, 2.0f * kPi);
-        p.bobAmp = rf(rng, 0.55f, 1.15f);
+        p.bobAmp = rf(rng, 0.45f, 0.85f);
 
         const vec3 wrap = pickThemeColor(th, rng);
         const vec3 rib = (glm::length(wrap - th.metal) < 0.25f) ? th.primary : th.metal;
         const bool shinyWrap = rf(rng, 0.0f, 1.0f) < 0.45f;
-        MatProps boxM{wrap, shinyWrap ? 0.25f : 0.72f, shinyWrap ? 0.35f : 0.0f, shinyWrap ? 0.22f : 0.0f};
-        MatProps ribM{rib, 0.26f, 0.78f, 0.0f};
+        MatProps boxM{wrap, shinyWrap ? 0.26f : 0.74f, shinyWrap ? 0.30f : 0.0f, shinyWrap ? 0.18f : 0.0f};
+        MatProps ribM{rib, 0.24f, 0.80f, 0.0f};
 
-        stamp(p.geo, shapes().cube, S(p.size.x, p.size.y, p.size.z), boxM);
-        // Slightly wider box lid
-        stamp(p.geo, shapes().cube, T(0, p.size.y * 0.44f, 0) * S(p.size.x * 1.05f, p.size.y * 0.18f, p.size.z * 1.05f),
-              boxM);
-        // Crossed ribbons wrapping all four sides + top
-        const float rw = std::min(p.size.x, p.size.z) * 0.16f;
-        stamp(p.geo, shapes().cube, S(rw, p.size.y * 1.06f, p.size.z * 1.07f), ribM);
-        stamp(p.geo, shapes().cube, S(p.size.x * 1.07f, p.size.y * 1.06f, rw), ribM);
-        // Top bow
-        addRibbonBow(p.geo, {0, p.size.y * 0.58f, 0}, std::min(p.size.x, p.size.z) * 0.24f, 0.35f, rib);
+        const float sx = p.size.x, sy = p.size.y, sz = p.size.z;
+        // Strictly non-coplanar box body, lid, and crossed ribbons (zero Z-fighting anywhere!)
+        // Body: y in [-0.50*sy, +0.40*sy]
+        stamp(p.geo, shapes().cube, T(0, -0.05f * sy, 0) * S(sx, sy * 0.90f, sz), boxM);
+        // Lid: y in [+0.34*sy, +0.51*sy], slightly overhanging in XZ
+        stamp(p.geo, shapes().cube, T(0, 0.425f * sy, 0) * S(sx * 1.045f, sy * 0.17f, sz * 1.045f), boxM);
+        // Ribbon 1 (wraps along Z): y in [-0.514*sy, +0.526*sy], Z = sz * 1.072
+        const float rw = std::min(sx, sz) * 0.15f;
+        stamp(p.geo, shapes().cube, T(0, 0.006f * sy, 0) * S(rw, sy * 1.040f, sz * 1.072f), ribM);
+        // Ribbon 2 (wraps along X): strictly outer layer y in [-0.524*sy, +0.538*sy], X = sx * 1.084
+        stamp(p.geo, shapes().cube, T(0, 0.007f * sy, 0) * S(sx * 1.084f, sy * 1.062f, rw), ribM);
+        // Sculpted top bow resting cleanly above Ribbon 2
+        const float bowSc = std::min(sx, sz) * 0.22f;
+        addRibbonBow(p.geo, {0, 0.545f * sy + bowSc * 0.42f, 0}, bowSc, 0.35f, rib, th.metal, hi);
 
-        // Attach a framed photo keepsake gift tag on top of the first 3 presents
+        // Attach a framed keepsake photo gift tag perched cleanly on a thin brass card-clip stem
         if (i < 3) {
+            const float tagSize = std::min(sx, sz) * 0.68f;
+            const float stemBaseY = 0.54f * sy;
+            const vec3 tagPos(0.0f, stemBaseY + bowSc * 1.15f + tagSize * 0.58f, sz * 0.22f);
+            // Thin brass wire card-holder stem connecting the lid to the photo tag
+            stamp(p.geo, shapes().cyl8,
+                  segmentTransform({0.0f, stemBaseY, sz * 0.22f}, {0.0f, tagPos.y - tagSize * 0.48f, sz * 0.22f}, 0.09f),
+                  {th.metal, 0.18f, 0.92f, 0.0f});
             TreePhotoSlot slot;
             slot.kind = TreePhotoSlot::Kind::PresentTag;
-            slot.pos = {0.0f, p.size.y * 0.56f + 2.4f, 0.0f};  // local to present!
-            slot.normal = {std::cos(a), 0.25f, std::sin(a)};
-            slot.yaw = std::atan2(std::cos(a), std::sin(a));
-            slot.tilt = -0.18f;
-            slot.maxSize = std::min(p.size.x, p.size.z) * 0.72f;
+            slot.pos = tagPos;
+            slot.normal = {std::cos(chosenA), 0.22f, std::sin(chosenA)};
+            slot.yaw = 0.0f;  // local to present (faces +Z of present)
+            slot.tilt = -0.14f;
+            slot.maxSize = tagSize;
             slot.presentIndex = static_cast<int>(tree.presents.size());
             slot.frameColor = rib;
             tree.photoSlots.push_back(slot);
@@ -623,8 +780,8 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     // ------------------------------------------------------------------------- 1. Trunk & Foliage Boughs
     {
         MatProps bark{hexColor(0x4a311e), 0.92f, 0.0f, 0.0f};
-        const prim::Geometry trunk = makeFrustum(tree.trunkBaseR, 0.65f, tree.height + 4.0f, hi ? 12 : 8, true, true);
-        stamp(tree.foliage, trunk, T(0, tree.baseY + tree.height * 0.5f - 1.5f, 0), bark);
+        const prim::Geometry trunk = makeFrustum(tree.trunkBaseR, 0.65f, tree.height + 9.0f, hi ? 12 : 8, true, true);
+        stamp(tree.foliage, trunk, T(0, tree.baseY + tree.height * 0.5f - 3.5f, 0), bark);
     }
 
     const int tiers = hi ? ri(rng, 12, 15) : ri(rng, 9, 11);
@@ -675,28 +832,36 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
             stamp(tree.foliage, shapes().cyl8, segmentTransform(p0, pTip, std::max(0.22f, 0.55f * (1.0f - f * 0.6f))),
                   {hexColor(0x4a311e), 0.92f, 0.0f, 0.0f});
 
-            // Multi-layered needle fronds along the branch (layered angled cones read as rich pine sprays)
-            const int sprigs = hi ? std::max(3, static_cast<int>(len / 6.0f)) : std::max(2, static_cast<int>(len / 9.0f));
+            // Multi-layered feathery pine bough sprays (slender layered fronds read much softer than chunky cones)
+            const int sprigs = hi ? std::max(4, static_cast<int>(len / 4.8f)) : std::max(2, static_cast<int>(len / 8.5f));
             for (int si = 0; si < sprigs; ++si) {
-                const float u = (static_cast<float>(si) + 0.55f) / sprigs;
+                const float u = (static_cast<float>(si) + 0.52f) / sprigs;
                 const vec3 sp = glm::mix(p0, pTip, u);
-                const float sprigLen = (4.8f + (1.0f - u) * 3.8f) * (1.0f - f * 0.38f);
-                const float sprigRad = sprigLen * 0.44f;
-                const vec3 baseCol = glm::mix(pineDark, glm::mix(pineMid, pineBright, u), u * 0.85f);
-                const vec3 col = glm::mix(baseCol, snowCol, flock * std::pow(u, 1.5f) * rf(rng, 0.45f, 1.0f));
+                const float sprigLen = (4.6f + (1.0f - u) * 3.2f) * (1.0f - f * 0.36f);
+                const float sprigRad = sprigLen * 0.34f;
+                const vec3 baseCol = glm::mix(pineDark, glm::mix(pineMid, pineBright, u), u * 0.88f);
+                const vec3 col = glm::mix(baseCol, snowCol, flock * std::pow(u, 1.45f) * rf(rng, 0.45f, 1.0f));
                 MatProps needleM{col, 0.88f, 0.0f, 0.0f};
 
-                // Center spray + two fanned lateral pine twigs
-                const vec3 aim = glm::normalize(pTip - p0 + vec3(0, 0.12f * sprigLen, 0));
-                stamp(tree.foliage, shapes().cone6, segmentTransform(sp - aim * 0.8f, sp + aim * sprigLen, sprigRad), needleM);
+                const vec3 aim = glm::normalize(pTip - p0 + vec3(0, 0.14f * sprigLen, 0));
+                stamp(tree.foliage, shapes().cone6, segmentTransform(sp - aim * 0.6f, sp + aim * sprigLen, sprigRad), needleM);
                 if (hi || (si & 1) == 0) {
                     for (float side : {-1.0f, 1.0f}) {
-                        const vec3 sAim = glm::normalize(aim + sideDir * (side * 0.62f) + vec3(0, -0.08f, 0));
-                        const vec3 sc2 = glm::mix(col, snowCol, flock * 0.35f);
+                        const vec3 sAim =
+                            glm::normalize(aim + sideDir * (side * rf(rng, 0.55f, 0.78f)) + vec3(0, rf(rng, -0.05f, 0.16f), 0));
+                        const vec3 sc2 = glm::mix(col, snowCol, flock * 0.38f);
                         stamp(tree.foliage, shapes().cone6,
-                              segmentTransform(sp, sp + sAim * (sprigLen * 0.78f), sprigRad * 0.78f),
+                              segmentTransform(sp, sp + sAim * (sprigLen * 0.82f), sprigRad * 0.72f),
                               {sc2, 0.88f, 0.0f, 0.0f});
                     }
+                }
+                if (hi && (si % 2 == 0)) {
+                    // Upward-feathered frost-catching needle shoot on upper bough face
+                    const vec3 uAim = glm::normalize(aim + vec3(0, 0.48f, 0) + sideDir * rf(rng, -0.25f, 0.25f));
+                    const vec3 scUp = glm::mix(pineBright, snowCol, flock * 0.72f);
+                    stamp(tree.foliage, shapes().cone6,
+                          segmentTransform(sp, sp + uAim * (sprigLen * 0.68f), sprigRad * 0.64f),
+                          {scUp, 0.86f, 0.0f, 0.0f});
                 }
             }
             tips.push_back({p0, pMid, pTip, ang, f, ti});
@@ -715,18 +880,19 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
     // ------------------------------------------------------------------------- 2. Topper, Skirt & Floating Presents
     addTopper(tree.ornaments, tree.glass, tree.topper, tree.topperPos, tree.theme);
-    addFloatingSkirt(tree.ornaments, tree.baseY, tree.baseRadius, tree.theme);
+    addFloatingSkirt(tree.ornaments, tree.baseY, tree.baseRadius, tree.theme, hi);
     addPresents(tree, tree.theme, rng, hi);
 
-    // ------------------------------------------------------------------------- 3. Garlands (Tinsel, Beads, Popcorn, Ribbon)
+    // ------------------------------------------------------------------------- 3. Garlands (Continuous Ribbon, Tinsel, Beads, Popcorn)
     const int turns = hi ? ri(rng, 6, 8) : ri(rng, 4, 6);
-    const int samplesPerTurn = hi ? 34 : 22;
+    const int samplesPerTurn = hi ? 44 : 22;
     const int totalSteps = turns * samplesPerTurn;
+    // Smooth cosine catenary drape (zero sharp V-cusps!)
     auto spiralPoint = [&](float t, float angleOffset, float radMult, float sagAmp) {
-        const float y = tree.baseY + 5.5f + t * (tree.height - 12.5f);
+        const float y = tree.baseY + 6.5f + t * (tree.height - 13.5f);
         const float a = angleOffset + t * turns * 2.0f * kPi;
         const float r = radiusAtFrac(t) * radMult;
-        const float sag = std::abs(std::sin(t * turns * 5.0f * kPi)) * sagAmp;
+        const float sag = 0.5f * (1.0f - std::cos(t * turns * 6.0f * kPi)) * sagAmp;
         return vec3(std::cos(a) * r, y - sag, std::sin(a) * r);
     };
 
@@ -734,64 +900,92 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     const bool useTinsel = rf(rng, 0.0f, 1.0f) < 0.72f;
     const bool useBeads = rf(rng, 0.0f, 1.0f) < 0.75f;
     const bool usePopcorn = tree.theme.name == "woodland" || tree.theme.name == "classic" || rf(rng, 0.0f, 1.0f) < 0.45f;
-    const bool useRibbon = rf(rng, 0.0f, 1.0f) < 0.70f;
+    const bool useRibbon = rf(rng, 0.0f, 1.0f) < 0.72f;
 
     if (useTinsel) {
-        MatProps tinselM{tree.theme.metal, 0.16f, 0.94f, 0.44f};  // high glitter shimmer!
-        vec3 prev = spiralPoint(0.02f, 0.0f, 0.96f, 1.6f);
-        for (int i = 1; i <= totalSteps; ++i) {
+        MatProps tinselM{tree.theme.metal, 0.16f, 0.94f, 0.44f};  // shimmering metallic micro-glitter
+        std::vector<vec3> pts;
+        std::vector<float> rads;
+        pts.reserve(static_cast<size_t>(totalSteps) + 1);
+        rads.reserve(static_cast<size_t>(totalSteps) + 1);
+        for (int i = 0; i <= totalSteps; ++i) {
             const float t = 0.02f + 0.92f * static_cast<float>(i) / totalSteps;
-            const vec3 cur = spiralPoint(t, 0.0f, 0.96f, 1.6f);
-            stamp(tree.ornaments, shapes().cyl8, segmentTransform(prev, cur, 0.36f * (1.0f - t * 0.35f)), tinselM);
+            const vec3 p = spiralPoint(t, 0.0f, 0.96f, 1.6f);
+            pts.push_back(p);
+            rads.push_back(0.38f * (1.0f - t * 0.35f) * (0.85f + 0.18f * std::sin(i * 1.9f)));
             // Delicate vertical lametta fringe droplets along the strand
-            if (hi && (i % 3 == 0)) {
-                const float drop = rf(rng, 1.6f, 3.2f) * (1.0f - t * 0.3f);
-                stamp(tree.ornaments, shapes().cyl8, segmentTransform(cur, cur - vec3(0, drop, 0), 0.08f), tinselM);
+            if (hi && i > 0 && (i % 4 == 0)) {
+                const float drop = rf(rng, 1.5f, 2.9f) * (1.0f - t * 0.3f);
+                stamp(tree.ornaments, shapes().cyl8, segmentTransform(p, p - vec3(0, drop, 0), 0.065f), tinselM);
             }
-            prev = cur;
         }
+        addContinuousTube(tree.ornaments, pts, rads, hi ? 7 : 5, tinselM);
     }
     if (useBeads) {
-        MatProps beadM{tree.theme.secondary, 0.12f, 0.88f, 0.0f};
-        const int nBeads = static_cast<int>(totalSteps * 1.45f);
+        MatProps beadM{tree.theme.secondary, 0.12f, 0.90f, 0.0f};
+        MatProps wireM{tree.theme.metal, 0.25f, 0.90f, 0.0f};
+        std::vector<vec3> pts;
+        std::vector<float> rads;
+        const int nBeads = static_cast<int>(totalSteps * 1.15f);
+        pts.reserve(static_cast<size_t>(nBeads));
+        rads.reserve(static_cast<size_t>(nBeads));
         for (int i = 0; i < nBeads; ++i) {
-            const float t = 0.03f + 0.90f * static_cast<float>(i) / nBeads;
-            const vec3 p = spiralPoint(t, 2.1f, 0.92f, 2.0f);
-            const float r = (i % 3 == 0 ? 0.56f : 0.34f) * (1.0f - t * 0.25f);
-            stamp(tree.ornaments, shapes().sphereLo, T(p) * S(r), beadM);
+            const float t = 0.03f + 0.90f * static_cast<float>(i) / std::max(1, nBeads - 1);
+            const vec3 p = spiralPoint(t, 2.1f, 0.93f, 1.9f);
+            pts.push_back(p);
+            rads.push_back(0.08f);
+            const float r = (i % 3 == 0 ? 0.54f : 0.33f) * (1.0f - t * 0.25f);
+            stamp(tree.ornaments, hi ? shapes().sphereLo : shapes().sphereTiny, T(p) * S(r), beadM);
         }
+        addContinuousTube(tree.ornaments, pts, rads, 4, wireM);
     }
     if (usePopcorn) {
         MatProps popM{hexColor(0xf6ecd4), 0.90f, 0.0f, 0.0f};
         MatProps berryM{hexColor(0xb81020), 0.16f, 0.06f, 0.0f};
-        const int nPop = static_cast<int>(totalSteps * 1.2f);
+        MatProps twineM{hexColor(0xc8b490), 0.92f, 0.0f, 0.0f};
+        std::vector<vec3> pts;
+        std::vector<float> rads;
+        const int nPop = static_cast<int>(totalSteps * 1.05f);
+        pts.reserve(static_cast<size_t>(nPop));
+        rads.reserve(static_cast<size_t>(nPop));
         for (int i = 0; i < nPop; ++i) {
-            const float t = 0.04f + 0.88f * static_cast<float>(i) / nPop;
-            const vec3 p = spiralPoint(t, 4.1f, 0.88f, 2.2f);
-            const bool berry = (i % 4 == 0);
-            stamp(tree.ornaments, shapes().sphereLo, T(p) * S(berry ? 0.36f : 0.46f), berry ? berryM : popM);
+            const float t = 0.04f + 0.88f * static_cast<float>(i) / std::max(1, nPop - 1);
+            const vec3 p = spiralPoint(t, 4.1f, 0.89f, 2.1f);
+            pts.push_back(p);
+            rads.push_back(0.06f);
+            const auto& kernelSph = hi ? shapes().sphereLo : shapes().sphereTiny;
+            if (i % 4 == 0) {
+                stamp(tree.ornaments, kernelSph, T(p) * S(0.36f), berryM);
+            } else {
+                // Organic multi-lobed puffy popcorn kernel
+                stamp(tree.ornaments, kernelSph, T(p) * S(0.38f, 0.34f, 0.42f), popM);
+                if (hi) {
+                    stamp(tree.ornaments, shapes().sphereLo, T(p + vec3(0.20f, 0.12f, -0.10f)) * S(0.26f), popM);
+                }
+            }
         }
+        addContinuousTube(tree.ornaments, pts, rads, 4, twineM);
     }
     if (useRibbon) {
-        MatProps ribM{tree.theme.primary, 0.38f, 0.16f, 0.18f};
-        vec3 prev = spiralPoint(0.05f, 1.1f, 1.01f, 2.5f);
-        for (int i = 1; i <= totalSteps; ++i) {
-            const float t = 0.05f + 0.88f * static_cast<float>(i) / totalSteps;
-            const vec3 cur = spiralPoint(t, 1.1f, 1.01f, 2.5f);
-            const vec3 mid = (prev + cur) * 0.5f;
-            const vec3 d = cur - prev;
-            const float len = glm::length(d);
-            if (len > 1e-4f) {
-                const float yaw = std::atan2(mid.x, mid.z);
-                stamp(tree.ornaments, shapes().cube, T(mid) * RY(yaw) * S(len * 1.05f, 1.45f * (1.0f - t * 0.35f), 0.12f),
-                      ribM);
+        MatProps ribM{tree.theme.primary, 0.34f, 0.14f, 0.14f};
+        MatProps edgeM{tree.theme.metal, 0.18f, 0.92f, 0.30f};
+        const int rSteps = totalSteps + 1;
+        std::vector<vec3> pts;
+        std::vector<float> widths;
+        pts.reserve(static_cast<size_t>(rSteps));
+        widths.reserve(static_cast<size_t>(rSteps));
+        for (int i = 0; i < rSteps; ++i) {
+            const float t = 0.05f + 0.88f * static_cast<float>(i) / std::max(1, rSteps - 1);
+            const vec3 cur = spiralPoint(t, 1.1f, 1.015f, 2.3f);
+            pts.push_back(cur);
+            widths.push_back(1.55f * (1.0f - t * 0.36f));
+            if (i > 0 && (i % (samplesPerTurn / 2) == 0)) {
+                addRibbonBow(tree.ornaments, cur + glm::normalize(vec3(cur.x, 0, cur.z)) * 0.45f,
+                             1.75f * (1.0f - t * 0.28f), std::atan2(cur.x, cur.z), tree.theme.primary,
+                             tree.theme.metal, hi);
             }
-            if (i % (samplesPerTurn / 2) == 0) {
-                addRibbonBow(tree.ornaments, cur + glm::normalize(vec3(cur.x, 0, cur.z)) * 0.6f, 1.85f * (1.0f - t * 0.28f),
-                             std::atan2(cur.x, cur.z), tree.theme.primary);
-            }
-            prev = cur;
         }
+        addContinuousRibbon(tree.ornaments, pts, widths, ribM, edgeM);
     }
 
     // ------------------------------------------------------------------------- 4. Ornaments & Photo Slots
@@ -803,6 +997,13 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
     int placedHanging = 0, placedGlobes = 0;
     const size_t maxOrnaments = static_cast<size_t>(tips.size() * std::min(1.0f, 0.85f * dens));
+    std::vector<std::pair<vec3, float>> placedItems;
+    auto spotClear = [&](const vec3& pos, float rad) {
+        for (const auto& [op, orad] : placedItems)
+            if (glm::distance(pos, op) < rad + orad + 0.5f) return false;
+        return true;
+    };
+    MatProps hookWire{tree.theme.metal, 0.20f, 0.92f, 0.0f};
 
     for (size_t i = 0; i < tips.size(); ++i) {
         const auto& b = tips[i];
@@ -813,7 +1014,9 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         // 1) Mini snow globes resting atop sturdy lower/mid branches (with photo inside!)
         if (placedGlobes < wantSnowGlobes && b.tierFrac >= 0.06f && b.tierFrac <= 0.62f && (i % 3 == 0)) {
             const float gR = rf(rng, 2.8f, 3.6f) * scale;
-            const vec3 gPos = glm::mix(b.mid, b.tip, 0.72f) + vec3(0, gR * 0.82f, 0);
+            const vec3 gPos = glm::mix(b.mid, b.tip, 0.72f) + vec3(0, gR * 0.86f, 0);
+            if (!spotClear(gPos, gR)) continue;
+            placedItems.push_back({gPos, gR});
             // Turned wood & brass pedestal base + snowy floor mound
             stamp(tree.ornaments, shapes().cyl12, T(gPos + vec3(0, -gR * 0.92f, 0)) * S(gR * 0.78f, gR * 0.45f, gR * 0.78f),
                   {hexColor(0x4a2a16), 0.42f, 0.12f, 0.0f});
@@ -842,7 +1045,12 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         if (placedHanging < wantHangingPhotos && b.tierFrac <= 0.88f) {
             const bool medallion = (placedHanging % 3 == 0);
             const float fSize = rf(rng, 5.2f, 7.6f) * scale;
-            const vec3 pPos = b.tip + outDir * 0.9f + vec3(0, -fSize * 0.52f, 0);
+            const vec3 pPos = b.tip + outDir * 1.05f + vec3(0, -(fSize * 0.54f + 0.7f), 0);
+            if (!spotClear(pPos, fSize * 0.55f)) continue;
+            placedItems.push_back({pPos, fSize * 0.55f});
+            // Delicate metallic hanging hook connecting branch tip to top of frame
+            stamp(tree.ornaments, shapes().cyl8,
+                  segmentTransform(b.tip + outDir * 0.35f, pPos + vec3(0, fSize * 0.50f, 0), 0.07f), hookWire);
             TreePhotoSlot slot;
             slot.kind = medallion ? TreePhotoSlot::Kind::Medallion : TreePhotoSlot::Kind::HangingFrame;
             slot.pos = pPos;
@@ -853,8 +1061,6 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
             slot.frameColor = (placedHanging % 4 == 0) ? hexColor(0x52301a) : tree.theme.metal;
             tree.photoSlots.push_back(slot);
             ++placedHanging;
-            // Also tuck a small bauble/icicle nearby on the same branch for richness
-            if (hi) addIcicle(tree.glass, tree.ornaments, b.tip + vec3(0, -0.5f, 0), 1.45f * scale, tree.theme);
             continue;
         }
 
@@ -862,11 +1068,15 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
         // 3) Sculpted procedural ornaments spanning the full catalog (hung cleanly below branch tips!)
         const vec3 hangPos = b.tip + vec3(0, -2.5f * scale, 0);
+        if (!spotClear(hangPos, 2.0f * scale)) continue;
+        placedItems.push_back({hangPos, 1.9f * scale});
         const int roll = ri(rng, 0, 17);
         if (roll <= 5) {
             // Baubles / globes (matte, glossy, metallic, glitter)
             const float br = rf(rng, 1.45f, 2.45f) * scale;
-            addBauble(tree.ornaments, b.tip + vec3(0, -(br + 0.65f), 0), br, tree.theme, rng, hi);
+            const vec3 bPos = b.tip + vec3(0, -(br + 0.72f), 0);
+            stamp(tree.ornaments, shapes().cyl8, segmentTransform(b.tip, bPos + vec3(0, br * 1.15f, 0), 0.06f), hookWire);
+            addBauble(tree.ornaments, bPos, br, tree.theme, rng, hi);
         } else if (roll <= 7) {
             addFinial(tree.ornaments, hangPos, rf(rng, 1.55f, 2.25f) * scale, tree.theme, rng);
         } else if (roll <= 9) {
@@ -975,16 +1185,21 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     }
 
     // Representative dynamic UBO cluster lights so the tree's lights illuminate foliage, baubles & photos.
+    // On Pi (!hi), place 4 wide-range lights (topper + 3 helical body clusters) so every pixel hits the
+    // full tree glow within the 4-light GLES budget without light popping.
     tree.clusterLights.push_back(
-        {tree.topperPos, srgbToLinear(glm::mix(hexColor(0xffe8a4), tree.theme.metal, 0.35f)) * 1.45f, 75.0f, 0.0f, true});
-    const int nClusters = hi ? 15 : 7;
+        {tree.topperPos, srgbToLinear(glm::mix(hexColor(0xffe8a4), tree.theme.metal, 0.35f)) * 1.45f,
+         hi ? 75.0f : 86.0f, 0.0f, true});
+    const int nClusters = hi ? 15 : 3;
+    const float clRange = hi ? 52.0f : 84.0f;
+    const float clGain = hi ? 0.95f : 1.18f;
     for (int i = 0; i < nClusters; ++i) {
         const float f = (static_cast<float>(i) + 0.5f) / nClusters;
         const float y = tree.baseY + 6.0f + f * (tree.height - 12.0f);
-        const float a = i * 2.39996f;
-        const float r = radiusAtFrac(f) * ((i & 1) ? 0.92f : 0.52f);
+        const float a = i * (hi ? 2.39996f : (2.0f * kPi / 3.0f));
+        const float r = radiusAtFrac(f) * (hi ? ((i & 1) ? 0.92f : 0.52f) : 0.80f);
         tree.clusterLights.push_back({{std::cos(a) * r, y, std::sin(a) * r},
-                                      srgbToLinear(pickBulbColor(i)) * 0.95f, 52.0f, rf(rng, 0.0f, 2.0f * kPi), false});
+                                      srgbToLinear(pickBulbColor(i)) * clGain, clRange, rf(rng, 0.0f, 2.0f * kPi), false});
     }
 
     return tree;
