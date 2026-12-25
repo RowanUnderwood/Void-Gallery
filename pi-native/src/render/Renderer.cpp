@@ -38,12 +38,14 @@ bool Renderer::init() {
     ok &= unlit.build("unlit", shaders::kUnlitVS, shaders::kUnlitFS);
     ok &= prop.build("prop", shaders::kPropVS, shaders::kPropFS);
     ok &= tree.build("tree", shaders::kTreeVS, shaders::kTreeFS);
+    ok &= treeNeedle.build("treeNeedle", shaders::kTreeNeedleVS, shaders::kTreeNeedleFS);
     ok &= particle.build("particle", shaders::kParticleVS, shaders::kParticleFS);
     ok &= volumetric.build("volumetric", shaders::kVolumetricVS, shaders::kVolumetricFS);
     ok &= post.build("post", shaders::kPostVS, shaders::kPostFS);
     ok &= depth.build("depth", shaders::kDepthVS, shaders::kDepthFS);
     ok &= mazeDepth.build("mazeDepth", shaders::kMazeDepthVS, shaders::kDepthFS);
     ok &= treeDepth.build("treeDepth", shaders::kTreeDepthVS, shaders::kDepthFS);
+    ok &= treeNeedleDepth.build("treeNeedleDepth", shaders::kTreeNeedleDepthVS, shaders::kDepthFS);
     ok &= present.build("present", shaders::kPresentVS, shaders::kPresentFS);
     if (!ok) return false;
 
@@ -51,6 +53,7 @@ bool Renderer::init() {
     cardFx.bindBlock("LightBlock", 0);
     prop.bindBlock("LightBlock", 0);
     tree.bindBlock("LightBlock", 0);
+    treeNeedle.bindBlock("LightBlock", 0);
 
     present.use();
     present.set("uTex", 0);

@@ -61,6 +61,7 @@ python process_assets.py
 - On Windows, `App::browseFolder` temporarily leaves fullscreen for both native folder pickers and restores fullscreen before handling cancellation.
 - `WebRemote` in `src/util/WebRemote.cpp` loops `recv()` by `Content-Length` with a socket timeout, replies `100 Continue` for `Expect: 100-continue`, answers `OPTIONS` CORS preflights, uses native `SOCKET`/`int` handles, and joins the server thread in `stop()` before closing `listenSock_` to avoid concurrent `select()`/`closesocket()` handle crashes on Windows.
 - `pace30_` in `src/App.h` is guarded with `#if !defined(IT_DESKTOP_GL)` so desktop-GL builds stay warning-free.
+- Christmas mode (`src/modes/ChristmasTreeGen.cpp`, `src/modes/ChristmasMode.cpp`, `src/render/ShaderSources.h`) supports hardware-instanced 3D pine-needle shoots on desktop GL builds (`globals.pi.treeNeedles`: `"off"` | `"medium"` | `"high"` | `"ultra"`, default `"high"` on desktop, clamped to `"off"` on Pi 5 GLES; overridable via `IT_TREE_NEEDLES` for benchmarking) with an Early-Z depth pre-pass (`treeNeedleDepth`) and opaque shaded pass (`treeNeedle`), and enforces a vertical clearance ceiling (`baseMinY`) in `addPresents()` so floating presents and their `PresentTag` photo frames never clip the trunk, skirt, or lowest boughs at peak bobbing.
 - For Windows ARM64, use MSYS2 CLANGARM64 to build and test `pi-native/build-arm64` as described in `pi-native/README.md`.
 
 ### Configuration (`tunnel_config.json`)

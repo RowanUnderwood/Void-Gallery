@@ -629,42 +629,69 @@ void addFloatingSkirt(prim::Geometry& ornaments, float baseY, float baseRadius, 
     stamp(ornaments, shapes().cyl12, T(0, skirtY + 2.6f, 0) * S(4.7f, 3.6f, 4.7f), {th.metal, 0.24f, 0.88f, 0.0f});
 }
 
-void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bool hi) {
+void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bool hi, float baseMinY) {
     const int count = hi ? ri(rng, 6, 8) : ri(rng, 4, 6);
-    const float ringR = tree.baseRadius * 0.68f;
-    // Hover cleanly beneath the floating skirt (skirt bottom is at baseY - 7.5f) with zero clipping.
-    const float yBase = tree.baseY - 14.5f;
+    const float ringR = tree.baseRadius * 0.72f;
+    // Strict vertical ceiling below the lowest point of the trunk, skirt, and drooping boughs/needles.
+    // Accounts for foliage sway (~0.12 u) plus generous visual air gap so nothing can ever clip the base.
+    constexpr float kClearanceMargin = 1.8f;
+    constexpr float kTagFramePad = 0.44f;   // matches unitFrameBox_ scale padding in ChristmasMode.cpp
+    constexpr float kTagFrameDepth = 0.18f;
+    const float ceilingY = baseMinY - kClearanceMargin;
+    const float yNominal = ceilingY - 7.0f;
     std::vector<std::pair<vec3, float>> placed;
 
     for (int i = 0; i < count; ++i) {
         TreePresent p;
         p.size = {rf(rng, 5.4f, 8.2f), rf(rng, 4.2f, 6.6f), rf(rng, 5.4f, 8.2f)};
-        const float boundR = 0.5f * glm::length(p.size) + 1.4f;
+        p.bobPhase = rf(rng, 0.0f, 2.0f * kPi);
+        p.bobAmp = rf(rng, 0.45f, 0.85f);
 
-        // Pick a non-overlapping position around the halo below the skirt.
+        const float sx = p.size.x, sy = p.size.y, sz = p.size.z;
+        const float bowSc = std::min(sx, sz) * 0.22f;
+        const bool hasTag = (i < 3);
+        const float tagSize = std::min(sx, sz) * 0.64f;
+        const float stemBaseY = 0.51f * sy;
+        const float tagTilt = -0.14f;
+        const vec3 tagPos(0.0f, stemBaseY + bowSc * 0.72f + tagSize * 0.54f, sz * 0.34f);
+
+        // Compute exact worst-case local top Y of the present (box + bow + tilted framed photo tag).
+        float maxLocalTopY = 0.545f * sy + bowSc * 1.15f;
+        if (hasTag) {
+            const float tagHalfVert = 0.5f * (tagSize + kTagFramePad) * std::cos(std::abs(tagTilt)) +
+                                      0.5f * kTagFrameDepth * std::sin(std::abs(tagTilt));
+            maxLocalTopY = std::max(maxLocalTopY, tagPos.y + tagHalfVert);
+        }
+        const float maxBaseY = ceilingY - p.bobAmp - maxLocalTopY;
+        const float boundR = 0.5f * glm::length(vec3(sx, std::max(sy, maxLocalTopY * 1.6f), sz)) + 1.2f;
+
+        // Pick a non-overlapping position around the halo strictly below ceilingY.
         float chosenA = 2.0f * kPi * i / count;
-        vec3 chosenPos(0.0f);
-        for (int attempt = 0; attempt < 16; ++attempt) {
+        vec3 chosenPos(0.0f, maxBaseY, 0.0f);
+        for (int attempt = 0; attempt < 20; ++attempt) {
             const float a = (2.0f * kPi * i / count) + rf(rng, -0.18f, 0.18f) + attempt * 0.11f;
-            const float rad = ringR * rf(rng, 0.78f, 1.18f);
-            const vec3 cand(std::cos(a) * rad, yBase - rf(rng, 0.0f, 3.6f), std::sin(a) * rad);
+            const float rad = ringR * rf(rng, 0.80f, 1.18f);
+            const float candY = std::min(yNominal, maxBaseY) - rf(rng, 0.0f, 2.8f);
+            const vec3 cand(std::cos(a) * rad, candY, std::sin(a) * rad);
             bool ok = true;
             for (const auto& [op, orad] : placed)
                 if (glm::distance(cand, op) < boundR + orad) {
                     ok = false;
                     break;
                 }
-            if (ok || attempt == 15) {
+            if (ok || attempt == 19) {
                 chosenA = a;
                 chosenPos = cand;
                 break;
             }
         }
+        // Final hard clamp guarantees zero clipping regardless of size, tag height, or upward bob peak.
+        chosenPos.y = std::min(chosenPos.y, maxBaseY);
         placed.push_back({chosenPos, boundR});
         p.basePos = chosenPos;
-        p.rotY = rf(rng, 0.0f, 2.0f * kPi);
-        p.bobPhase = rf(rng, 0.0f, 2.0f * kPi);
-        p.bobAmp = rf(rng, 0.45f, 0.85f);
+        // Face tagged presents gently outward toward the viewer (local +Z -> radial outward) with organic yaw twist.
+        p.rotY = hasTag ? (std::atan2(std::cos(chosenA), std::sin(chosenA)) + rf(rng, -0.45f, 0.45f))
+                        : rf(rng, 0.0f, 2.0f * kPi);
 
         const vec3 wrap = pickThemeColor(th, rng);
         const vec3 rib = (glm::length(wrap - th.metal) < 0.25f) ? th.primary : th.metal;
@@ -672,7 +699,6 @@ void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bo
         MatProps boxM{wrap, shinyWrap ? 0.26f : 0.74f, shinyWrap ? 0.30f : 0.0f, shinyWrap ? 0.18f : 0.0f};
         MatProps ribM{rib, 0.24f, 0.80f, 0.0f};
 
-        const float sx = p.size.x, sy = p.size.y, sz = p.size.z;
         // Strictly non-coplanar box body, lid, and crossed ribbons (zero Z-fighting anywhere!)
         // Body: y in [-0.50*sy, +0.40*sy]
         stamp(p.geo, shapes().cube, T(0, -0.05f * sy, 0) * S(sx, sy * 0.90f, sz), boxM);
@@ -684,24 +710,20 @@ void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bo
         // Ribbon 2 (wraps along X): strictly outer layer y in [-0.524*sy, +0.538*sy], X = sx * 1.084
         stamp(p.geo, shapes().cube, T(0, 0.007f * sy, 0) * S(sx * 1.084f, sy * 1.062f, rw), ribM);
         // Sculpted top bow resting cleanly above Ribbon 2
-        const float bowSc = std::min(sx, sz) * 0.22f;
         addRibbonBow(p.geo, {0, 0.545f * sy + bowSc * 0.42f, 0}, bowSc, 0.35f, rib, th.metal, hi);
 
         // Attach a framed keepsake photo gift tag perched cleanly on a thin brass card-clip stem
-        if (i < 3) {
-            const float tagSize = std::min(sx, sz) * 0.68f;
-            const float stemBaseY = 0.54f * sy;
-            const vec3 tagPos(0.0f, stemBaseY + bowSc * 1.15f + tagSize * 0.58f, sz * 0.22f);
+        if (hasTag) {
             // Thin brass wire card-holder stem connecting the lid to the photo tag
             stamp(p.geo, shapes().cyl8,
-                  segmentTransform({0.0f, stemBaseY, sz * 0.22f}, {0.0f, tagPos.y - tagSize * 0.48f, sz * 0.22f}, 0.09f),
+                  segmentTransform({0.0f, stemBaseY, tagPos.z}, {0.0f, tagPos.y - tagSize * 0.48f, tagPos.z}, 0.09f),
                   {th.metal, 0.18f, 0.92f, 0.0f});
             TreePhotoSlot slot;
             slot.kind = TreePhotoSlot::Kind::PresentTag;
             slot.pos = tagPos;
             slot.normal = {std::cos(chosenA), 0.22f, std::sin(chosenA)};
             slot.yaw = 0.0f;  // local to present (faces +Z of present)
-            slot.tilt = -0.14f;
+            slot.tilt = tagTilt;
             slot.maxSize = tagSize;
             slot.presentIndex = static_cast<int>(tree.presents.size());
             slot.frameColor = rib;
@@ -709,6 +731,92 @@ void addPresents(GeneratedTree& tree, const TreeTheme& th, std::mt19937& rng, bo
         }
         tree.presents.push_back(std::move(p));
     }
+}
+
+// Builds a single 3D pine-shoot prototype along +Y in [0, 1]: a thin woody twig surrounded by
+// `needleCount` individual 3-sided tapered 3D pine needles arranged in a Fibonacci spiral.
+prim::Geometry makeNeedleShootMesh(int needleCount) {
+    prim::Geometry g;
+    const int nNeedles = std::max(12, needleCount);
+    g.verts.reserve(static_cast<size_t>(nNeedles) * 4 + 16);
+    g.idx.reserve(static_cast<size_t>(nNeedles) * 9 + 36);
+
+    // 1. Thin 4-sided woody central twig stem (uv.y = -1.0 flags bark in kTreeNeedleFS).
+    {
+        const int segs = 4;
+        const float y0 = -0.04f, y1 = 0.96f;
+        const float r0 = 0.026f, r1 = 0.008f;
+        for (int row = 0; row <= 1; ++row) {
+            const float y = row ? y1 : y0;
+            const float r = row ? r1 : r0;
+            for (int i = 0; i <= segs; ++i) {
+                const float th = 2.0f * kPi * i / segs;
+                const float s = std::sin(th), c = std::cos(th);
+                g.verts.push_back({{r * s, y, r * c}, glm::normalize(vec3(s, 0.02f, c)), {0.0f, -1.0f}, {0, 0, 0, 0}});
+            }
+        }
+        const uint32_t stride = static_cast<uint32_t>(segs + 1);
+        for (uint32_t i = 0; i < static_cast<uint32_t>(segs); ++i) {
+            const uint32_t a = i, b = i + 1, c = stride + i, d = stride + i + 1;
+            g.idx.insert(g.idx.end(), {a, b, d, a, d, c});
+        }
+    }
+
+    // 2. Individual 3D tapered 3-sided pine needles in Fibonacci golden-angle phyllotaxis.
+    std::mt19937 srng(122503u + static_cast<uint32_t>(nNeedles) * 17u);
+    for (int i = 0; i < nNeedles; ++i) {
+        const float frac = (static_cast<float>(i) + 0.5f) / static_cast<float>(nNeedles);
+        const float y = 0.02f + 0.96f * frac;
+        const float theta = static_cast<float>(i) * 2.39996323f + rf(srng, -0.14f, 0.14f);
+        const vec3 rad(std::cos(theta), 0.0f, std::sin(theta));
+        // Sweeps forward more steeply toward the terminal shoot bud, just like real fir/spruce.
+        const float fwd = glm::mix(0.62f, 1.80f, frac * frac) + rf(srng, -0.12f, 0.14f);
+        const vec3 dir = glm::normalize(rad + vec3(0.0f, fwd, 0.0f));
+
+        const float env = 0.68f + 0.38f * std::sin(frac * kPi);  // fuller in middle, tapers cleanly at tip bud
+        const float nLen = 0.30f * env * rf(srng, 0.86f, 1.14f);
+        const float nRad = 0.0195f * (0.85f + 0.25f * (1.0f - frac));
+        const float stemR = glm::mix(0.024f, 0.008f, frac);
+        const vec3 pBase(rad.x * stemR * 0.45f, y, rad.z * stemR * 0.45f);
+        const vec3 pTip = pBase + dir * nLen;
+
+        const vec3 ref = std::abs(dir.y) < 0.92f ? vec3(0, 1, 0) : vec3(1, 0, 0);
+        const vec3 u = glm::normalize(glm::cross(dir, ref));
+        const vec3 v = glm::cross(dir, u);  // (u, v, dir) is strictly right-handed
+        const float nHash = rf(srng, 0.0f, 1.0f);
+
+        const uint32_t baseIdx = static_cast<uint32_t>(g.verts.size());
+        for (int k = 0; k < 3; ++k) {
+            const float a = (2.0f * kPi * k) / 3.0f;
+            const vec3 offDir = u * std::cos(a) + v * std::sin(a);
+            const vec3 nrm = glm::normalize(offDir * 0.52f + rad * 0.48f);
+            g.verts.push_back({pBase + offDir * nRad, nrm, {0.0f, nHash}, vec4(offDir * nRad, 0.0f)});
+        }
+        const vec3 tipNrm = glm::normalize(dir * 0.55f + rad * 0.45f);
+        g.verts.push_back({pTip, tipNrm, {1.0f, nHash}, {0.0f, 0.0f, 0.0f, 1.0f}});
+
+        const uint32_t b0 = baseIdx, b1 = baseIdx + 1, b2 = baseIdx + 2, tip = baseIdx + 3;
+        g.idx.insert(g.idx.end(), {b0, b1, tip, b1, b2, tip, b2, b0, tip});
+    }
+    return g;
+}
+
+NeedleShootInstance makeShootInstance(const vec3& origin, const vec3& dir, float length, float roll,
+                                      float branchFrac, float flock, float seedHash, float tierFrac) {
+    const vec3 y = glm::normalize(dir);
+    const vec3 ref = std::abs(y.y) < 0.92f ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    const vec3 x0 = glm::normalize(glm::cross(ref, y));
+    const vec3 z0 = glm::cross(x0, y);  // right-handed (x0, y, z0)
+    const float cr = std::cos(roll), sr = std::sin(roll);
+    const vec3 c0 = (x0 * cr + z0 * sr) * length;
+    const vec3 c1 = y * length;
+    const vec3 c2 = (-x0 * sr + z0 * cr) * length;
+    NeedleShootInstance inst;
+    inst.row0 = {c0.x, c1.x, c2.x, origin.x};
+    inst.row1 = {c0.y, c1.y, c2.y, origin.y};
+    inst.row2 = {c0.z, c1.z, c2.z, origin.z};
+    inst.style = {branchFrac, flock, seedHash, tierFrac};
+    return inst;
 }
 
 }  // namespace
@@ -778,8 +886,10 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     };
 
     // ------------------------------------------------------------------------- 1. Trunk & Foliage Boughs
+    const int needleDetail = std::clamp(params.needleDetail, 0, 3);
+    const bool useNeedles = hi && needleDetail > 0;
     {
-        MatProps bark{hexColor(0x4a311e), 0.92f, 0.0f, 0.0f};
+        MatProps bark{hexColor(useNeedles ? 0x2c1b10 : 0x4a311e), 0.95f, 0.0f, 0.0f};
         const prim::Geometry trunk = makeFrustum(tree.trunkBaseR, 0.65f, tree.height + 9.0f, hi ? 12 : 8, true, true);
         stamp(tree.foliage, trunk, T(0, tree.baseY + tree.height * 0.5f - 3.5f, 0), bark);
     }
@@ -803,6 +913,18 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     // Reserve two generous interior fly-through corridors between tiers.
     const int corridorTierA = std::max(2, tiers / 4);
     const int corridorTierB = std::max(corridorTierA + 2, tiers * 5 / 9);
+
+    if (useNeedles) {
+        const int needlesPerShoot = needleDetail == 1 ? 44 : needleDetail == 2 ? 56 : 72;
+        tree.needlesPerShoot = static_cast<size_t>(needlesPerShoot);
+        tree.needleProto = makeNeedleShootMesh(needlesPerShoot);
+        tree.needleShoots.reserve(needleDetail == 1 ? 3000 : needleDetail == 2 ? 5400 : 8800);
+    }
+
+    auto emitShoot = [&](const vec3& origin, const vec3& dir, float len, float branchFrac, float tierFrac) {
+        tree.needleShoots.push_back(makeShootInstance(origin, dir, len, rf(rng, 0.0f, 2.0f * kPi), branchFrac, flock,
+                                                      rf(rng, 0.0f, 1.0f), tierFrac));
+    };
 
     for (int ti = 0; ti < tiers; ++ti) {
         const float f = static_cast<float>(ti) / static_cast<float>(tiers);
@@ -828,60 +950,163 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
             const vec3 pMid = radDir * (len * 0.55f) + vec3(0, yTier - droop * 0.45f, 0);
             const vec3 pTip = radDir * len + vec3(0, yTier - droop + len * 0.07f, 0);
 
-            // Woody inner branch stem
-            stamp(tree.foliage, shapes().cyl8, segmentTransform(p0, pTip, std::max(0.22f, 0.55f * (1.0f - f * 0.6f))),
-                  {hexColor(0x4a311e), 0.92f, 0.0f, 0.0f});
+            if (useNeedles) {
+                // Curved 2-segment woody primary bough stem (deep dark bark blends into interior shadow)
+                const float stemR0 = std::max(0.20f, 0.44f * (1.0f - f * 0.62f));
+                const float stemR1 = stemR0 * 0.55f;
+                const MatProps barkM{hexColor(0x2c1b10), 0.95f, 0.0f, 0.0f};
+                stamp(tree.foliage, shapes().cyl8, segmentTransform(p0, pMid, stemR0), barkM);
+                stamp(tree.foliage, shapes().cyl8, segmentTransform(pMid, pTip, stemR1), barkM);
 
-            // Multi-layered feathery pine bough sprays (slender layered fronds read much softer than chunky cones)
-            const int sprigs = hi ? std::max(4, static_cast<int>(len / 4.8f)) : std::max(2, static_cast<int>(len / 8.5f));
-            for (int si = 0; si < sprigs; ++si) {
-                const float u = (static_cast<float>(si) + 0.52f) / sprigs;
-                const vec3 sp = glm::mix(p0, pTip, u);
-                const float sprigLen = (4.6f + (1.0f - u) * 3.2f) * (1.0f - f * 0.36f);
-                const float sprigRad = sprigLen * 0.34f;
-                const vec3 baseCol = glm::mix(pineDark, glm::mix(pineMid, pineBright, u), u * 0.88f);
-                const vec3 col = glm::mix(baseCol, snowCol, flock * std::pow(u, 1.45f) * rf(rng, 0.45f, 1.0f));
-                MatProps needleM{col, 0.88f, 0.0f, 0.0f};
+                // Quadratic Bezier branch curve: natural graceful droop + subtle tip upsweep.
+                auto branchPt = [&](float u) {
+                    const float om = 1.0f - u;
+                    return om * om * p0 + 2.0f * om * u * pMid + u * u * pTip;
+                };
+                auto branchTan = [&](float u) {
+                    const vec3 d = 2.0f * (1.0f - u) * (pMid - p0) + 2.0f * u * (pTip - pMid);
+                    const float dl = glm::length(d);
+                    return dl > 1e-4f ? d / dl : radDir;
+                };
 
-                const vec3 aim = glm::normalize(pTip - p0 + vec3(0, 0.14f * sprigLen, 0));
-                stamp(tree.foliage, shapes().cone6, segmentTransform(sp - aim * 0.6f, sp + aim * sprigLen, sprigRad), needleM);
-                if (hi || (si & 1) == 0) {
+                const float nodeStep = needleDetail == 1 ? 4.4f : needleDetail == 2 ? 3.2f : 2.35f;
+                const int nodes = std::max(3, static_cast<int>(len / nodeStep));
+                const float tierScale = 1.0f - f * 0.24f;
+                for (int ni = 0; ni < nodes; ++ni) {
+                    // Start close to trunk (u=0.05) so no bare wooden pegs show between inner boughs.
+                    const float u = 0.05f + 0.90f * (static_cast<float>(ni) + 0.35f) / static_cast<float>(nodes);
+                    const vec3 bp = branchPt(u);
+                    const vec3 bt = branchTan(u);
+                    const float shootLen = rf(rng, 4.5f, 5.7f) * tierScale * (0.86f + 0.24f * (1.0f - u));
+
+                    // Central stem shoot hugging the primary bough
+                    emitShoot(bp - bt * 0.5f, glm::normalize(bt + vec3(0, 0.10f + f * 0.14f, 0)), shootLen * 1.05f, u, f);
+
+                    // Paired lateral shoots fanning forward & outward along both sides of the bough
+                    const float latSpread = rf(rng, 0.65f, 0.92f) * (1.05f - 0.35f * u);
                     for (float side : {-1.0f, 1.0f}) {
-                        const vec3 sAim =
-                            glm::normalize(aim + sideDir * (side * rf(rng, 0.55f, 0.78f)) + vec3(0, rf(rng, -0.05f, 0.16f), 0));
-                        const vec3 sc2 = glm::mix(col, snowCol, flock * 0.38f);
-                        stamp(tree.foliage, shapes().cone6,
-                              segmentTransform(sp, sp + sAim * (sprigLen * 0.82f), sprigRad * 0.72f),
-                              {sc2, 0.88f, 0.0f, 0.0f});
+                        const vec3 latDir = glm::normalize(
+                            bt + sideDir * (side * latSpread) + vec3(0, rf(rng, -0.10f, 0.22f) + f * 0.12f, 0));
+                        const float latLen = shootLen * rf(rng, 0.88f, 1.15f);
+                        emitShoot(bp, latDir, latLen, std::min(1.0f, u + 0.10f), f);
+
+                        // Secondary fork shoot branching off outer lateral twigs for feathery spruce fullness
+                        if (needleDetail >= 2 && len > 8.0f && (needleDetail == 3 || (ni & 1) == 0 || u > 0.45f)) {
+                            const vec3 forkOrigin = bp + latDir * (latLen * 0.56f);
+                            const vec3 forkDir = glm::normalize(
+                                latDir + bt * 0.48f + sideDir * (side * rf(rng, 0.18f, 0.45f)) +
+                                vec3(0, rf(rng, 0.04f, 0.22f), 0));
+                            emitShoot(forkOrigin, forkDir, latLen * rf(rng, 0.72f, 0.88f),
+                                      std::min(1.0f, u + 0.18f), f);
+                        }
+                    }
+
+                    // Upward frost-catching shoot on upper bough face (and downward fill shoot on ultra)
+                    if (needleDetail >= 2 || (ni & 1) == 0 || f > 0.60f) {
+                        const vec3 upDir = glm::normalize(bt + vec3(0, rf(rng, 0.42f, 0.68f), 0) +
+                                                          sideDir * rf(rng, -0.35f, 0.35f));
+                        emitShoot(bp, upDir, shootLen * rf(rng, 0.74f, 0.94f), std::min(1.0f, u + 0.12f), f);
+                    }
+                    if (needleDetail >= 3 && u > 0.22f) {
+                        const vec3 dnDir = glm::normalize(bt + vec3(0, rf(rng, -0.32f, -0.14f), 0) +
+                                                          sideDir * rf(rng, -0.55f, 0.55f));
+                        emitShoot(bp, dnDir, shootLen * rf(rng, 0.70f, 0.86f), u * 0.85f, f);
                     }
                 }
-                if (hi && (si % 2 == 0)) {
-                    // Upward-feathered frost-catching needle shoot on upper bough face
-                    const vec3 uAim = glm::normalize(aim + vec3(0, 0.48f, 0) + sideDir * rf(rng, -0.25f, 0.25f));
-                    const vec3 scUp = glm::mix(pineBright, snowCol, flock * 0.72f);
-                    stamp(tree.foliage, shapes().cone6,
-                          segmentTransform(sp, sp + uAim * (sprigLen * 0.68f), sprigRad * 0.64f),
-                          {scUp, 0.86f, 0.0f, 0.0f});
+
+                // Feathery 3-shoot terminal star tuft right at the branch tip
+                const vec3 tipTan = branchTan(1.0f);
+                const float tipLen = rf(rng, 4.0f, 5.0f) * tierScale;
+                emitShoot(pTip - tipTan * 0.6f, glm::normalize(tipTan + vec3(0, 0.16f, 0)), tipLen, 1.0f, f);
+                for (float side : {-1.0f, 1.0f}) {
+                    const vec3 tDir = glm::normalize(tipTan + sideDir * (side * 0.52f) + vec3(0, 0.12f, 0));
+                    emitShoot(pTip - tipTan * 0.8f, tDir, tipLen * 0.85f, 1.0f, f);
+                }
+            } else {
+                // Woody inner branch stem
+                stamp(tree.foliage, shapes().cyl8, segmentTransform(p0, pTip, std::max(0.22f, 0.55f * (1.0f - f * 0.6f))),
+                      {hexColor(0x4a311e), 0.92f, 0.0f, 0.0f});
+
+                // Multi-layered feathery pine bough sprays (slender layered fronds read much softer than chunky cones)
+                const int sprigs = hi ? std::max(4, static_cast<int>(len / 4.8f)) : std::max(2, static_cast<int>(len / 8.5f));
+                for (int si = 0; si < sprigs; ++si) {
+                    const float u = (static_cast<float>(si) + 0.52f) / sprigs;
+                    const vec3 sp = glm::mix(p0, pTip, u);
+                    const float sprigLen = (4.6f + (1.0f - u) * 3.2f) * (1.0f - f * 0.36f);
+                    const float sprigRad = sprigLen * 0.34f;
+                    const vec3 baseCol = glm::mix(pineDark, glm::mix(pineMid, pineBright, u), u * 0.88f);
+                    const vec3 col = glm::mix(baseCol, snowCol, flock * std::pow(u, 1.45f) * rf(rng, 0.45f, 1.0f));
+                    MatProps needleM{col, 0.88f, 0.0f, 0.0f};
+
+                    const vec3 aim = glm::normalize(pTip - p0 + vec3(0, 0.14f * sprigLen, 0));
+                    stamp(tree.foliage, shapes().cone6, segmentTransform(sp - aim * 0.6f, sp + aim * sprigLen, sprigRad), needleM);
+                    if (hi || (si & 1) == 0) {
+                        for (float side : {-1.0f, 1.0f}) {
+                            const vec3 sAim =
+                                glm::normalize(aim + sideDir * (side * rf(rng, 0.55f, 0.78f)) + vec3(0, rf(rng, -0.05f, 0.16f), 0));
+                            const vec3 sc2 = glm::mix(col, snowCol, flock * 0.38f);
+                            stamp(tree.foliage, shapes().cone6,
+                                  segmentTransform(sp, sp + sAim * (sprigLen * 0.82f), sprigRad * 0.72f),
+                                  {sc2, 0.88f, 0.0f, 0.0f});
+                        }
+                    }
+                    if (hi && (si % 2 == 0)) {
+                        // Upward-feathered frost-catching needle shoot on upper bough face
+                        const vec3 uAim = glm::normalize(aim + vec3(0, 0.48f, 0) + sideDir * rf(rng, -0.25f, 0.25f));
+                        const vec3 scUp = glm::mix(pineBright, snowCol, flock * 0.72f);
+                        stamp(tree.foliage, shapes().cone6,
+                              segmentTransform(sp, sp + uAim * (sprigLen * 0.68f), sprigRad * 0.64f),
+                              {scUp, 0.86f, 0.0f, 0.0f});
+                    }
                 }
             }
             tips.push_back({p0, pMid, pTip, ang, f, ti});
         }
     }
     // Layered evergreen crown tuft tapering naturally into the topper collar
-    for (int ci = 0; ci < 5; ++ci) {
-        const float ca = ci * 2.0f * kPi / 5.0f;
-        const vec3 dir = glm::normalize(vec3(std::cos(ca) * 0.55f, 0.82f, std::sin(ca) * 0.55f));
-        const vec3 c0(0.0f, topY - 6.8f, 0.0f);
-        stamp(tree.foliage, shapes().cone6, segmentTransform(c0, c0 + dir * 7.5f, 2.2f),
-              {glm::mix(pineBright, snowCol, flock * 0.55f), 0.88f, 0.0f, 0.0f});
+    if (useNeedles) {
+        const int crownRings = needleDetail == 1 ? 3 : 4;
+        for (int r = 0; r < crownRings; ++r) {
+            const float rf0 = static_cast<float>(r) / static_cast<float>(crownRings);
+            const float cy = topY - 9.5f + rf0 * 6.5f;
+            const int cnt = std::max(4, 8 - r);
+            for (int ci = 0; ci < cnt; ++ci) {
+                const float ca = ci * 2.0f * kPi / cnt + r * 0.6f;
+                const float outW = glm::mix(0.75f, 0.28f, rf0);
+                const vec3 dir = glm::normalize(vec3(std::cos(ca) * outW, glm::mix(0.45f, 0.92f, rf0), std::sin(ca) * outW));
+                emitShoot({0.0f, cy, 0.0f}, dir, glm::mix(5.2f, 3.6f, rf0), 0.85f + 0.15f * rf0, 1.0f);
+            }
+        }
+        emitShoot({0.0f, topY - 4.2f, 0.0f}, {0.0f, 1.0f, 0.0f}, 4.8f, 1.0f, 1.0f);
+    } else {
+        for (int ci = 0; ci < 5; ++ci) {
+            const float ca = ci * 2.0f * kPi / 5.0f;
+            const vec3 dir = glm::normalize(vec3(std::cos(ca) * 0.55f, 0.82f, std::sin(ca) * 0.55f));
+            const vec3 c0(0.0f, topY - 6.8f, 0.0f);
+            stamp(tree.foliage, shapes().cone6, segmentTransform(c0, c0 + dir * 7.5f, 2.2f),
+                  {glm::mix(pineBright, snowCol, flock * 0.55f), 0.88f, 0.0f, 0.0f});
+        }
+        stamp(tree.foliage, shapes().cone6, T(0, topY - 2.2f, 0) * S(2.6f, 6.8f, 2.6f),
+              {glm::mix(pineMid, snowCol, flock * 0.55f), 0.88f, 0.0f, 0.0f});
     }
-    stamp(tree.foliage, shapes().cone6, T(0, topY - 2.2f, 0) * S(2.6f, 6.8f, 2.6f),
-          {glm::mix(pineMid, snowCol, flock * 0.55f), 0.88f, 0.0f, 0.0f});
 
     // ------------------------------------------------------------------------- 2. Topper, Skirt & Floating Presents
     addTopper(tree.ornaments, tree.glass, tree.topper, tree.topperPos, tree.theme);
     addFloatingSkirt(tree.ornaments, tree.baseY, tree.baseRadius, tree.theme, hi);
-    addPresents(tree, tree.theme, rng, hi);
+
+    // Measure the true lowest world Y across trunk, boughs, skirt, and needle shoots so floating presents
+    // and their attached photo tags can never clip through the tree base at any bobbing peak or angle.
+    float baseMinY = tree.baseY - 8.0f;
+    for (const auto& v : tree.foliage.verts) baseMinY = std::min(baseMinY, v.pos.y);
+    for (const auto& v : tree.ornaments.verts) baseMinY = std::min(baseMinY, v.pos.y);
+    for (const auto& sh : tree.needleShoots) {
+        const vec3 orig(sh.row0.w, sh.row1.w, sh.row2.w);
+        const vec3 axis(sh.row0.y, sh.row1.y, sh.row2.y);
+        const float len = glm::length(axis);
+        baseMinY = std::min(baseMinY, std::min(orig.y, orig.y + axis.y) - len * 0.38f);
+    }
+    tree.baseMinY = baseMinY;
+    addPresents(tree, tree.theme, rng, hi, baseMinY);
 
     // ------------------------------------------------------------------------- 3. Garlands (Continuous Ribbon, Tinsel, Beads, Popcorn)
     const int turns = hi ? ri(rng, 6, 8) : ri(rng, 4, 6);

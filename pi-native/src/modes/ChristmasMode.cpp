@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -67,12 +69,22 @@ size_t ChristmasMode::texturesNeeded() const {
 }
 
 std::string ChristmasMode::status() const {
-    char buf[180];
+    char buf[240];
     static const char* kShotNames[] = {"orbit", "canopy", "interior", "ascent"};
-    std::snprintf(buf, sizeof(buf), "tree: %s  theme %s  lights %s (%zu)  topper %s  photos %zu  cam %s",
-                  tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), lightStyleName(tree_.lightStyle),
-                  tree_.bulbs.size(), topperName(tree_.topper), photos_.size(),
-                  kShotNames[static_cast<size_t>(shot_) % 4]);
+    const size_t totalNeedles = static_cast<size_t>(needleInstCount_) * tree_.needlesPerShoot;
+    if (totalNeedles > 0) {
+        const size_t tris = (static_cast<size_t>(needleIdxCount_) / 3) * static_cast<size_t>(needleInstCount_);
+        std::snprintf(buf, sizeof(buf),
+                      "tree: %s  theme %s  needles %zuk (%d shoots, %.2fM tris)  lights %s (%zu)  cam %s",
+                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), totalNeedles / 1000, needleInstCount_,
+                      static_cast<double>(tris) / 1e6, lightStyleName(tree_.lightStyle), tree_.bulbs.size(),
+                      kShotNames[static_cast<size_t>(shot_) % 4]);
+    } else {
+        std::snprintf(buf, sizeof(buf), "tree: %s  theme %s  lights %s (%zu)  topper %s  photos %zu  cam %s",
+                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), lightStyleName(tree_.lightStyle),
+                      tree_.bulbs.size(), topperName(tree_.topper), photos_.size(),
+                      kShotNames[static_cast<size_t>(shot_) % 4]);
+    }
     return buf;
 }
 
@@ -105,7 +117,71 @@ void ChristmasMode::exit() {
     built_ = false;
 }
 
+void ChristmasMode::releaseNeedles() {
+    if (needleVao_) glDeleteVertexArrays(1, &needleVao_);
+    if (needleVbo_) glDeleteBuffers(1, &needleVbo_);
+    if (needleIbo_) glDeleteBuffers(1, &needleIbo_);
+    if (needleInstVbo_) glDeleteBuffers(1, &needleInstVbo_);
+    needleVao_ = needleVbo_ = needleIbo_ = needleInstVbo_ = 0;
+    needleIdxCount_ = needleInstCount_ = 0;
+}
+
+void ChristmasMode::uploadNeedles() {
+    releaseNeedles();
+    if (tree_.needleProto.verts.empty() || tree_.needleProto.idx.empty() || tree_.needleShoots.empty()) return;
+
+    glGenVertexArrays(1, &needleVao_);
+    glGenBuffers(1, &needleVbo_);
+    glGenBuffers(1, &needleIbo_);
+    glGenBuffers(1, &needleInstVbo_);
+
+    glBindVertexArray(needleVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, needleVbo_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(tree_.needleProto.verts.size() * sizeof(gl::Vertex)),
+                 tree_.needleProto.verts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, needleIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(tree_.needleProto.idx.size() * sizeof(uint32_t)),
+                 tree_.needleProto.idx.data(), GL_STATIC_DRAW);
+
+    const GLsizei vStride = sizeof(gl::Vertex);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, pos)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, nrm)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, uv)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, tan)));
+
+    glBindBuffer(GL_ARRAY_BUFFER, needleInstVbo_);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(tree_.needleShoots.size() * sizeof(NeedleShootInstance)),
+                 tree_.needleShoots.data(), GL_STATIC_DRAW);
+    const GLsizei iStride = sizeof(NeedleShootInstance);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, iStride,
+                          reinterpret_cast<void*>(offsetof(NeedleShootInstance, row0)));
+    glVertexAttribDivisor(4, 1);
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, iStride,
+                          reinterpret_cast<void*>(offsetof(NeedleShootInstance, row1)));
+    glVertexAttribDivisor(5, 1);
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, iStride,
+                          reinterpret_cast<void*>(offsetof(NeedleShootInstance, row2)));
+    glVertexAttribDivisor(6, 1);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, iStride,
+                          reinterpret_cast<void*>(offsetof(NeedleShootInstance, style)));
+    glVertexAttribDivisor(7, 1);
+
+    glBindVertexArray(0);
+    needleIdxCount_ = static_cast<GLsizei>(tree_.needleProto.idx.size());
+    needleInstCount_ = static_cast<GLsizei>(tree_.needleShoots.size());
+}
+
 void ChristmasMode::clearTree() {
+    releaseNeedles();
     foliageMesh_.release();
     ornamentsMesh_.release();
     glassMesh_.release();
@@ -130,9 +206,18 @@ void ChristmasMode::buildTree() {
     p.ornamentDensity = static_cast<float>(pi.treeOrnamentDensity);
     p.targetPhotos = static_cast<int>(texturesNeeded());
     p.highDetail = caps::kDesktop;
+    std::string needleMode = pi.treeNeedles;
+    if (const char* envN = std::getenv("IT_TREE_NEEDLES"); envN && *envN) needleMode = envN;
+    if (caps::kDesktop) {
+        if (needleMode == "medium") p.needleDetail = 1;
+        else if (needleMode == "high") p.needleDetail = 2;
+        else if (needleMode == "ultra") p.needleDetail = 3;
+        else p.needleDetail = 0;
+    }
 
     tree_ = generateChristmasTree(p, rng_);
     foliageMesh_.upload(tree_.foliage.verts, tree_.foliage.idx);
+    uploadNeedles();
     ornamentsMesh_.upload(tree_.ornaments.verts, tree_.ornaments.idx);
     glassMesh_.upload(tree_.glass.verts, tree_.glass.idx);
     presentMeshes_.resize(tree_.presents.size());
@@ -336,10 +421,10 @@ void ChristmasMode::updateCamera(float dt) {
         wantLook = {std::cos(aAhead) * (rSafe + 11.0f), cor.y + 1.2f, std::sin(aAhead) * (rSafe + 11.0f)};
     } else {  // LowAscent: rise gracefully from below the floating presents & skirt up to the glowing topper
         const float s = smoothstep01(u);
-        const float y = glm::mix(tree_.baseY - 15.0f, tree_.topperPos.y + 6.0f, s);
+        const float y = glm::mix(tree_.baseMinY - 12.0f, tree_.topperPos.y + 6.0f, s);
         const float r = glm::mix(tree_.baseRadius * 1.65f, 25.0f, s);
         wantPos = {std::cos(camAngle_) * r, y, std::sin(camAngle_) * r};
-        wantLook = {0.0f, glm::mix(tree_.baseY - 4.0f, tree_.topperPos.y, std::pow(s, 0.72f)), 0.0f};
+        wantLook = {0.0f, glm::mix(tree_.baseMinY - 4.0f, tree_.topperPos.y, std::pow(s, 0.72f)), 0.0f};
     }
 
     // Subtle mouse parallax offset
@@ -558,6 +643,19 @@ void ChristmasMode::render() {
             unitFrameBox_.draw();
             ++ctx_.gfx.drawCalls;
         }
+        if (needleInstCount_ > 0) {
+            auto& ndp = ctx_.gfx.treeNeedleDepth;
+            ndp.use();
+            ndp.set("uView", cam.view());
+            ndp.set("uProj", cam.proj());
+            ndp.set("uCamPos", cam.pos);
+            ndp.set("uTime", time_);
+            ndp.set("uSway", 0.32f);
+            glBindVertexArray(needleVao_);
+            glDrawElementsInstanced(GL_TRIANGLES, needleIdxCount_, GL_UNSIGNED_INT, nullptr, needleInstCount_);
+            glBindVertexArray(0);
+            ++ctx_.gfx.drawCalls;
+        }
     }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
@@ -592,6 +690,23 @@ void ChristmasMode::render() {
     for (const auto& fm : tagFrameMats) {
         tsh.set("uModel", fm);
         unitFrameBox_.draw();
+        ++ctx_.gfx.drawCalls;
+    }
+    if (needleInstCount_ > 0) {
+        auto& nsh = ctx_.gfx.treeNeedle;
+        nsh.use();
+        nsh.set("uView", cam.view());
+        nsh.set("uProj", cam.proj());
+        nsh.set("uCamPos", cam.pos);
+        nsh.set("uAmbient", ambient);
+        nsh.set("uFogColor", ctx_.gfx.fogColor);
+        nsh.set("uFogDensity", fog);
+        nsh.set("uTime", time_);
+        nsh.set("uSway", 0.32f);
+        nsh.set("uHdrOut", ctx_.gfx.hdrOut ? 1 : 0);
+        glBindVertexArray(needleVao_);
+        glDrawElementsInstanced(GL_TRIANGLES, needleIdxCount_, GL_UNSIGNED_INT, nullptr, needleInstCount_);
+        glBindVertexArray(0);
         ++ctx_.gfx.drawCalls;
     }
     glDepthMask(GL_TRUE);

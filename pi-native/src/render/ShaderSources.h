@@ -540,6 +540,193 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- instanced 3D pine needle shoots
+// Prototype mesh layout: aPos (local shoot space, y in [0,1]), aNrm (blended needle/shoot normal),
+// aMeta (x = tipFrac 0..1, y = per-needle hash [0..1] or -1 for woody twig), aTan (xyz = radial offset for far-AA).
+// Per-instance attributes (divisor 1): iRow0..2 = 3x4 affine world transform (uniform scale * rot + pos),
+// iStyle = (branchFrac 0..1, snowFlock 0..1, shootSeed 0..1, tierFrac 0..1).
+#define IT_TREE_NEEDLE_POS_MATH                                                                 \
+    "  vec3 baseWorld = vec3(iRow0.w, iRow1.w, iRow2.w);\n"                                     \
+    "  float camDist = length(uCamPos - baseWorld);\n"                                          \
+    "  float widen = clamp((camDist - 24.0) * 0.015, 0.0, 1.35);\n"                             \
+    "  vec3 lp = aPos + aTan.xyz * widen;\n"                                                    \
+    "  vec3 wPos = vec3(dot(iRow0, vec4(lp, 1.0)), dot(iRow1, vec4(lp, 1.0)), dot(iRow2, vec4(lp, 1.0)));\n" \
+    "  if (uSway > 0.0) {\n"                                                                    \
+    "    float r = length(wPos.xz);\n"                                                          \
+    "    float phase = wPos.y * 0.14 + wPos.x * 0.09 + wPos.z * 0.07;\n"                        \
+    "    float s = uSway * clamp(r * 0.035, 0.0, 1.0);\n"                                       \
+    "    wPos.x += sin(uTime * 0.95 + phase) * s;\n"                                            \
+    "    wPos.y += cos(uTime * 0.72 + phase * 1.3) * (s * 0.35);\n"                             \
+    "    float flutter = aMeta.x * 0.08 * uSway * sin(uTime * 2.6 + iStyle.z * 25.0 + wPos.y * 0.4);\n" \
+    "    wPos.xz += vec2(flutter, -flutter * 0.6);\n"                                           \
+    "  }\n"
+
+inline const char* kTreeNeedleDepthVS = "#version 300 es\n"
+    "layout(location = 0) in vec3 aPos;\n"
+    "layout(location = 2) in vec2 aMeta;\n"
+    "layout(location = 3) in vec4 aTan;\n"
+    "layout(location = 4) in vec4 iRow0;\n"
+    "layout(location = 5) in vec4 iRow1;\n"
+    "layout(location = 6) in vec4 iRow2;\n"
+    "layout(location = 7) in vec4 iStyle;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProj;\n"
+    "uniform vec3 uCamPos;\n"
+    "uniform float uTime;\n"
+    "uniform float uSway;\n"
+    "invariant gl_Position;\n"
+    "void main() {\n"
+    IT_TREE_NEEDLE_POS_MATH
+    "  gl_Position = uProj * (uView * vec4(wPos, 1.0));\n"
+    "}\n";
+
+inline const char* kTreeNeedleVS = "#version 300 es\n"
+    "layout(location = 0) in vec3 aPos;\n"
+    "layout(location = 1) in vec3 aNrm;\n"
+    "layout(location = 2) in vec2 aMeta;\n"
+    "layout(location = 3) in vec4 aTan;\n"
+    "layout(location = 4) in vec4 iRow0;\n"
+    "layout(location = 5) in vec4 iRow1;\n"
+    "layout(location = 6) in vec4 iRow2;\n"
+    "layout(location = 7) in vec4 iStyle;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProj;\n"
+    "uniform vec3 uCamPos;\n"
+    "uniform float uTime;\n"
+    "uniform float uSway;\n"
+    "out vec3 vWorld;\n"
+    "out vec3 vNormal;\n"
+    "out vec2 vMeta;\n"
+    "out vec4 vStyle;\n"
+    "out float vFogDepth;\n"
+    "invariant gl_Position;\n"
+    "void main() {\n"
+    IT_TREE_NEEDLE_POS_MATH
+    "  vWorld = wPos;\n"
+    "  vec3 wn = vec3(dot(iRow0.xyz, aNrm), dot(iRow1.xyz, aNrm), dot(iRow2.xyz, aNrm));\n"
+    "  vNormal = normalize(wn);\n"
+    "  vMeta = aMeta;\n"
+    "  vStyle = iStyle;\n"
+    "  vec4 mv = uView * vec4(wPos, 1.0);\n"
+    "  vFogDepth = -mv.z;\n"
+    "  gl_Position = uProj * mv;\n"
+    "}\n";
+
+#undef IT_TREE_NEEDLE_POS_MATH
+
+inline const char* kTreeNeedleFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON IT_GLSL_LIGHT_UBO R"(
+uniform vec3 uCamPos;
+uniform vec3 uAmbient;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform int uHdrOut;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec2 vMeta;
+in vec4 vStyle;
+in float vFogDepth;
+out vec4 fragColor;
+
+void main() {
+  vec3 n = normalize(vNormal);
+  if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCamPos - vWorld);
+
+  float tip = clamp(vMeta.x, 0.0, 1.0);
+  bool isBark = vMeta.y < -0.5;
+  float nHash = clamp(vMeta.y, 0.0, 1.0);
+  float branchFrac = clamp(vStyle.x, 0.0, 1.0);
+  float flock = clamp(vStyle.y, 0.0, 1.0);
+  float shootHash = vStyle.z;
+
+  // Botanical pine needle palette (linear): deep inner spruce -> rich mid fir -> vibrant fresh-growth tip.
+  vec3 pineInner = vec3(0.0045, 0.024, 0.0085);
+  vec3 pineMid   = vec3(0.014,  0.068, 0.021);
+  vec3 pineTip   = vec3(0.036,  0.125, 0.034);
+  vec3 barkCol   = vec3(0.055,  0.024, 0.010);
+
+  vec3 albedo;
+  float frost = 0.0;
+  float specScale = 0.28;
+  float sssWeight = 0.28;
+  if (isBark) {
+    albedo = barkCol * (0.80 + 0.35 * shootHash);
+    specScale = 0.04;
+    sssWeight = 0.0;
+  } else {
+    float growth = clamp(branchFrac * 0.62 + tip * 0.45 + (nHash - 0.5) * 0.22, 0.0, 1.0);
+    albedo = mix(pineInner, mix(pineMid, pineTip, smoothstep(0.35, 1.0, growth)), smoothstep(0.0, 0.65, growth));
+    // Subtle living hue variation between blue-spruce and warm-fir needles
+    albedo *= mix(vec3(0.88, 1.02, 1.12), vec3(1.10, 1.02, 0.86), fract(nHash * 3.7 + shootHash));
+    // Upward-facing frosted snow dust settling naturally on outer needle tips
+    float upMask = smoothstep(0.12, 0.72, n.y);
+    float tipMask = smoothstep(0.22, 0.92, tip);
+    float outerMask = smoothstep(0.18, 0.82, branchFrac);
+    frost = clamp(flock * upMask * tipMask * outerMask * (0.65 + 0.55 * nHash), 0.0, 0.92);
+    vec3 snowLin = vec3(0.76, 0.84, 0.94);
+    albedo = mix(albedo, snowLin, frost);
+    specScale = mix(0.32, 0.48, frost);
+    sssWeight = (1.0 - frost * 0.7) * (0.14 + 0.34 * tip);
+  }
+
+  // Deep-interior to outer-tip ambient occlusion gives the boughs rich 3D volume.
+  float ao = mix(0.26, 1.0, clamp(branchFrac * 0.62 + tip * 0.38, 0.0, 1.0));
+  vec3 envUp = vec3(0.11, 0.16, 0.25) + uAmbient * 0.55;
+  vec3 envDown = vec3(0.18, 0.12, 0.06) + uAmbient * 0.25;
+  vec3 hemi = mix(envDown, envUp, 0.5 + 0.5 * n.y);
+  vec3 albedoPi = albedo * (1.0 / PI);
+  vec3 col = albedoPi * (uAmbient * 1.15 + hemi) * ao;
+
+  // Evaluate dynamic tree cluster lights: wrapped diffuse + waxy needle cuticle glint + backlit SSS glow.
+  int count = min(uLCounts.x, 16);
+  vec3 specCol = mix(vec3(0.85, 0.96, 0.88), vec3(1.0), frost) * (specScale * (0.35 / PI));
+  float wrapGain = 0.55 + 0.45 * ao;
+  for (int i = 0; i < 16; ++i) {
+    if (i >= count) break;
+    vec4 pr = uLPosRange[i];
+    vec3 L = pr.xyz - vWorld;
+    float d2 = dot(L, L);
+    float rMax = pr.w;
+    if (rMax > 0.0 && d2 >= rMax * rMax) continue;
+    float invD = inversesqrt(max(d2, 1e-8));
+    vec3 ldir = L * invD;
+    float f = 1.0 / max(d2, 0.01);
+    if (rMax > 0.0) {
+      float r2 = d2 / (rMax * rMax);
+      float w = clamp(1.0 - r2 * r2, 0.0, 1.0);
+      f *= w * w;
+    }
+    vec3 rad = uLColorPow[i].rgb * f;
+    float rawNdl = dot(n, ldir);
+    float ndl = max(rawNdl, 0.0);
+    float wrap = max((rawNdl + 0.42) * 0.704, 0.0);
+    col += rad * albedoPi * (wrap * wrapGain);
+    if (ndl > 0.0 && specScale > 0.01) {
+      vec3 h = normalize(ldir + v);
+      float ndh = dot(n, h);
+      if (ndh > 0.35) {
+        float s2 = ndh * ndh;
+        float s4 = s2 * s2;
+        float s8 = s4 * s4;
+        float s16 = s8 * s8;
+        col += rad * specCol * (s16 * s8 * s4 * ndl);
+      }
+    }
+    if (sssWeight > 0.01) {
+      float back = max(dot(-ldir, v), 0.0);
+      float sss = (back * back * back * 0.65 + max(-rawNdl, 0.0) * 0.35) * sssWeight;
+      col += rad * albedoPi * sss;
+    }
+  }
+
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(col, uFogColor, uFogDensity, vFogDepth), 1.0);
+  } else {
+    fragColor = vec4(applyFogColor(linearToSrgb(col), linearToSrgb(uFogColor), uFogDensity, vFogDepth), 1.0);
+  }
+}
+)";
+
 // ----------------------------------------------------------------------------- particle
 // Instanced billboards (fx/Particles.cpp). Sparks and tracers stretch along their screen velocity.
 inline const char* kParticleVS = R"(#version 300 es

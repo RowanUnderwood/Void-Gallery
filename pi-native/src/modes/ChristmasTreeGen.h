@@ -83,6 +83,14 @@ struct TreeFlyCorridor {
     float rOuter = 20.0f;
 };
 
+// One hardware-instanced 3D pine-needle shoot (64 bytes, divisor 1).
+struct NeedleShootInstance {
+    glm::vec4 row0{1, 0, 0, 0};   // affine 3x4 world transform rows (uniform scale * rot + pos)
+    glm::vec4 row1{0, 1, 0, 0};
+    glm::vec4 row2{0, 0, 1, 0};
+    glm::vec4 style{0.5f, 0.0f, 0.5f, 0.5f};  // x: branchFrac, y: snowFlock, z: shootSeed, w: tierFrac
+};
+
 struct TreeGenParams {
     std::string themeName = "random";
     std::string lightStyleName = "random";
@@ -90,6 +98,7 @@ struct TreeGenParams {
     float ornamentDensity = 1.0f;
     int targetPhotos = 56;
     bool highDetail = true;     // true on desktop, lighter geometry/counts on Pi 5
+    int needleDetail = 0;       // 0 = off (Pi/cones), 1 = medium (~110k needles), 2 = high (~250k), 3 = ultra (~520k)
 };
 
 struct GeneratedTree {
@@ -100,6 +109,7 @@ struct GeneratedTree {
     std::string silhouetteName;
 
     float baseY = -42.0f;
+    float baseMinY = -50.0f;    // lowest world Y of trunk, skirt, boughs, and needle shoots (clearance ceiling for presents)
     float height = 92.0f;
     float baseRadius = 34.0f;
     float trunkBaseR = 4.2f;
@@ -108,6 +118,10 @@ struct GeneratedTree {
     prim::Geometry foliage;     // trunk, branches, layered needle fronds (gentle breeze sway)
     prim::Geometry ornaments;   // opaque/metallic/glitter baubles, finials, bells, garlands, topper, skirt
     prim::Geometry glass;       // translucent crystal icicles, glass snowflakes, mini snow globe domes
+
+    prim::Geometry needleProto;                 // single 3D pine shoot mesh (woody twig + N tapered 3D needles)
+    std::vector<NeedleShootInstance> needleShoots;
+    size_t needlesPerShoot = 0;
 
     std::vector<TreePresent> presents;
     std::vector<TreePhotoSlot> photoSlots;

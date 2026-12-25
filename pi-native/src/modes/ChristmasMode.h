@@ -54,6 +54,8 @@ private:
 
     void buildTree();
     void clearTree();
+    void uploadNeedles();
+    void releaseNeedles();
     void processSpawns();
     void rebuildPhotoFrames();
     void updateCamera(float dt);
@@ -72,6 +74,14 @@ private:
     gl::Mesh photoFramesMesh_;
     gl::Mesh unitFrameBox_;
     std::vector<gl::Mesh> presentMeshes_;
+
+    // Instanced 3D pine-needle shoot mesh (desktop)
+    GLuint needleVao_ = 0;
+    GLuint needleVbo_ = 0;
+    GLuint needleIbo_ = 0;
+    GLuint needleInstVbo_ = 0;
+    GLsizei needleIdxCount_ = 0;
+    GLsizei needleInstCount_ = 0;
 
     std::vector<TreePhotoSlot> pendingSlots_;
     std::vector<PhotoItem> photos_;

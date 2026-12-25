@@ -138,6 +138,7 @@ struct PiSettings {
     std::string treeTheme = "random";       // "random"|"classic"|"winter"|"jewel"|"peppermint"|"woodland"|"adaptive"
     std::string treeLightStyle = "random";  // "random"|"string"|"fairy"|"cluster"|"cascade"
     double treeOrnamentDensity = 1.0;       // 0.4..1.6 ornament/garland density multiplier
+    std::string treeNeedles = "off";        // "off"|"medium"|"high"|"ultra" (instanced 3D pine needles; desktop default "high")
 
     // UX, kiosk & screensaver
     bool showNowPlaying = false;       // subtle corner caption of the front-most image/video

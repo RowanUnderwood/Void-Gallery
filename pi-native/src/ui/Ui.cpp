@@ -451,6 +451,9 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                                       {"random", "classic", "winter", "jewel", "peppermint", "woodland", "adaptive"});
                 a.rebuild |= comboStr("Light Style", pi.treeLightStyle,
                                       {"random", "string", "fairy", "cluster", "cascade"});
+                if (caps::kDesktop) {
+                    a.rebuild |= comboStr("Pine Needles", pi.treeNeedles, {"off", "medium", "high", "ultra"});
+                }
                 a.rebuild |= sliderDFinish("Ornament Density", pi.treeOrnamentDensity, 0.4, 1.6, "%.2f");
                 a.resetReload |= sliderIFinish("Photo Ornaments", m.totalImages, 8, caps::kMaxChristmasImages);
                 comboStr("Regen Transition", pi.regenTransition, {"fade", "warp", "cut"});

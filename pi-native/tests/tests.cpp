@@ -598,6 +598,7 @@ static void testChristmasTreeGen() {
     c.globals.pi.treeTheme = "winter";
     c.globals.pi.treeLightStyle = "cascade";
     c.globals.pi.treeOrnamentDensity = 1.25;
+    c.globals.pi.treeNeedles = "ultra";
     c.clampToPlatform();
     const json j = c.toJson();
     Config c2;
@@ -607,6 +608,7 @@ static void testChristmasTreeGen() {
     CHECK(c2.globals.pi.treeTheme == "winter");
     CHECK(c2.globals.pi.treeLightStyle == "cascade");
     CHECK(std::abs(c2.globals.pi.treeOrnamentDensity - 1.25) < 1e-6);
+    CHECK(c2.globals.pi.treeNeedles == (caps::kDesktop ? "ultra" : "off"));
 
     // 2. Procedural tree generator produces valid, varied geometry across light styles & seeds.
     std::mt19937 rng1(1225), rng2(2026);
@@ -636,6 +638,55 @@ static void testChristmasTreeGen() {
         std::mt19937 r(99);
         const GeneratedTree t = generateChristmasTree(lp, r);
         CHECK(!t.bulbs.empty());
+        CHECK(t.needleShoots.empty());
+    }
+
+    // 4. Instanced 3D pine needles scale across medium / high / ultra detail levels.
+    size_t prevNeedles = 0;
+    for (int nd = 1; nd <= 3; ++nd) {
+        TreeGenParams np;
+        np.highDetail = true;
+        np.needleDetail = nd;
+        std::mt19937 r(2026);
+        const GeneratedTree t = generateChristmasTree(np, r);
+        CHECK(!t.needleProto.verts.empty() && !t.needleProto.idx.empty());
+        CHECK(!t.needleShoots.empty());
+        const size_t total = t.needleShoots.size() * t.needlesPerShoot;
+        CHECK(total > prevNeedles);
+        prevNeedles = total;
+        for (const auto& v : t.needleProto.verts)
+            CHECK(std::isfinite(v.pos.x) && std::isfinite(v.pos.y) && std::isfinite(v.pos.z) &&
+                  std::isfinite(v.nrm.x) && std::isfinite(v.nrm.y) && std::isfinite(v.nrm.z));
+    }
+
+    // 5. Present clearance guard: no present geometry or attached PresentTag photo can clip the tree base
+    //    (trunk, skirt, lowest drooping boughs, or needle shoots) even at peak upward bobbing.
+    for (uint32_t seed : {101u, 202u, 303u, 404u, 1225u, 2026u}) {
+        for (int nd : {0, 2, 3}) {
+            TreeGenParams gp;
+            gp.highDetail = true;
+            gp.needleDetail = nd;
+            std::mt19937 r(seed);
+            const GeneratedTree t = generateChristmasTree(gp, r);
+            int tagCount = 0;
+            for (const auto& sl : t.photoSlots) {
+                if (sl.kind != TreePhotoSlot::Kind::PresentTag) continue;
+                ++tagCount;
+                CHECK(sl.presentIndex >= 0 && static_cast<size_t>(sl.presentIndex) < t.presents.size());
+                const auto& p = t.presents[static_cast<size_t>(sl.presentIndex)];
+                const float tagHalfVert = 0.5f * (sl.maxSize + 0.44f) * std::cos(std::abs(sl.tilt)) +
+                                          0.5f * 0.18f * std::sin(std::abs(sl.tilt));
+                const float peakTagTopY = p.basePos.y + p.bobAmp + sl.pos.y + tagHalfVert;
+                CHECK(peakTagTopY <= t.baseMinY - 1.5f);
+            }
+            CHECK(tagCount == 3);
+            for (const auto& p : t.presents) {
+                for (const auto& v : p.geo.verts) {
+                    const float peakY = p.basePos.y + p.bobAmp + v.pos.y;
+                    CHECK(peakY <= t.baseMinY - 1.5f);
+                }
+            }
+        }
     }
 }
 

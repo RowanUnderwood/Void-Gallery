@@ -98,6 +98,7 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "treeTheme", p.treeTheme);
     readField(j, "treeLightStyle", p.treeLightStyle);
     readField(j, "treeOrnamentDensity", p.treeOrnamentDensity);
+    readField(j, "treeNeedles", p.treeNeedles);
     readField(j, "showNowPlaying", p.showNowPlaying);
     readField(j, "uiScale", p.uiScale);
     readField(j, "multiMonitorAll", p.multiMonitorAll);
@@ -164,6 +165,7 @@ void writePi(json& j, const PiSettings& p) {
     j["treeTheme"] = p.treeTheme;
     j["treeLightStyle"] = p.treeLightStyle;
     j["treeOrnamentDensity"] = p.treeOrnamentDensity;
+    j["treeNeedles"] = p.treeNeedles;
     j["showNowPlaying"] = p.showNowPlaying;
     j["uiScale"] = p.uiScale;
     j["multiMonitorAll"] = p.multiMonitorAll;
@@ -273,6 +275,7 @@ Config::Config() {
         pi.softShadows = true;
         pi.cardBevel = true;
         pi.randomTransition = "crossfade";
+        pi.treeNeedles = "high";
         pi.qualityPreset = "ultra";  // tuned on RTX 5090 / RTX Spark; pick a lower preset for weaker GPUs
         applyQualityPreset(*this, pi.qualityPreset);
     } else {
@@ -613,6 +616,9 @@ void Config::clampToPlatform() {
         pi.treeLightStyle != "cluster" && pi.treeLightStyle != "cascade")
         pi.treeLightStyle = "random";
     pi.treeOrnamentDensity = std::clamp(pi.treeOrnamentDensity, 0.4, 1.6);
+    if (pi.treeNeedles != "off" && pi.treeNeedles != "medium" && pi.treeNeedles != "high" && pi.treeNeedles != "ultra")
+        pi.treeNeedles = caps::kDesktop ? "high" : "off";
+    if (!caps::kDesktop) pi.treeNeedles = "off";
     if (pi.randomTransition != "fade" && pi.randomTransition != "crossfade" && pi.randomTransition != "warp")
         pi.randomTransition = "crossfade";
     pi.livingFramesCount = std::clamp(pi.livingFramesCount, 1, 6);

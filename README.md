@@ -145,7 +145,7 @@ Maze mode needs wall, floor and ceiling textures in `textures/<Name>/<Name>_{Col
 | Graphics | OpenGL ES 3.1 | OpenGL 4.3+ |
 | Runs as | Fullscreen kiosk under systemd | `ImageTunnel.scr` screensaver, plus `imagetunnel.exe` for the console |
 | Frame rate | Locked 30 fps, also on a portrait (rotated) monitor | 30 / 60 / 120 or unlocked |
-| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling, **video folder** (random stills from your own videos) |
+| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling, hardware-instanced 3D Christmas tree pine needles (`medium` / `high` / `ultra`), **video folder** (random stills from your own videos) |
 
 ### 🍓 Raspberry Pi 5 kiosk
 
