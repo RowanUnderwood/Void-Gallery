@@ -1532,6 +1532,27 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
             if (glm::distance(pos, op) < rad + orad + 0.5f) return false;
         return true;
     };
+    auto photoBoundR = [](TreePhotoSlot::Kind kind, float maxSize, float globeRadius) {
+        if (kind == TreePhotoSlot::Kind::SnowGlobe && globeRadius > 0.1f) return globeRadius * 1.15f + 0.35f;
+        if (kind == TreePhotoSlot::Kind::GarlandPolaroid) return maxSize * 0.74f + 0.95f;
+        if (kind == TreePhotoSlot::Kind::PresentTag) return maxSize * 0.72f + 0.50f;
+        return maxSize * 0.72f + 1.10f;  // HangingFrame / Medallion (frame pad + crown hanger + sway)
+    };
+    auto photoWorldPos = [&](const TreePhotoSlot& sl) {
+        if (sl.presentIndex >= 0 && static_cast<size_t>(sl.presentIndex) < tree.presents.size())
+            return tree.presents[static_cast<size_t>(sl.presentIndex)].basePos + sl.pos;
+        return sl.pos;
+    };
+    // Strict photo-to-photo separation guard so framed ornaments, Polaroids, and snow globes
+    // never spawn overlapping or clipping into one another at any aspect ratio or sway angle.
+    constexpr float kPhotoMinGap = 1.25f;
+    auto photoSpotClear = [&](const vec3& pos, float boundR) {
+        for (const auto& sl : tree.photoSlots) {
+            const float otherR = photoBoundR(sl.kind, sl.maxSize, sl.globeRadius);
+            if (glm::distance(pos, photoWorldPos(sl)) < boundR + otherR + kPhotoMinGap) return false;
+        }
+        return true;
+    };
     MatProps hookWire{tree.theme.metal, 0.20f, 0.92f, 0.0f};
 
     for (size_t i = 0; i < tips.size(); ++i) {
@@ -1544,7 +1565,9 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         if (placedGlobes < wantSnowGlobes && b.tierFrac >= 0.06f && b.tierFrac <= 0.62f && (i % 3 == 0)) {
             const float gR = rf(rng, 2.8f, 3.6f) * scale;
             const vec3 gPos = glm::mix(b.mid, b.tip, 0.72f) + vec3(0, gR * 0.86f, 0);
-            if (!spotClear(gPos, gR)) continue;
+            const vec3 slotPos = gPos + vec3(0, 0.05f * gR, 0);
+            const float gBound = photoBoundR(TreePhotoSlot::Kind::SnowGlobe, gR * 1.24f, gR * 0.86f);
+            if (!spotClear(gPos, gR) || !photoSpotClear(slotPos, gBound)) continue;
             placedItems.push_back({gPos, gR});
             // Turned wood & brass pedestal base + snowy floor mound
             stamp(tree.ornaments, shapes().cyl12, T(gPos + vec3(0, -gR * 0.92f, 0)) * S(gR * 0.78f, gR * 0.45f, gR * 0.78f),
@@ -1559,7 +1582,7 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
             TreePhotoSlot slot;
             slot.kind = TreePhotoSlot::Kind::SnowGlobe;
-            slot.pos = gPos + vec3(0, 0.05f * gR, 0);
+            slot.pos = slotPos;
             slot.normal = outDir;
             slot.yaw = outYaw;
             slot.maxSize = gR * 1.24f;
@@ -1575,14 +1598,16 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
             const bool medallion = (placedHanging % 3 == 0);
             const float fSize = rf(rng, 5.2f, 7.6f) * scale;
             const vec3 pPos = b.tip + outDir * (useNeedles ? 2.35f : 1.05f) + vec3(0, -(fSize * 0.54f + 0.7f), 0);
-            if (!spotClear(pPos, fSize * 0.55f)) continue;
-            placedItems.push_back({pPos, fSize * 0.55f});
+            const TreePhotoSlot::Kind fKind = medallion ? TreePhotoSlot::Kind::Medallion : TreePhotoSlot::Kind::HangingFrame;
+            const float fBound = photoBoundR(fKind, fSize, 0.0f);
+            if (!spotClear(pPos, fSize * 0.62f) || !photoSpotClear(pPos, fBound)) continue;
+            placedItems.push_back({pPos, fSize * 0.68f});
             // Delicate metallic hanging hook connecting branch tip to top of frame
             stamp(tree.ornaments, shapes().cyl8,
                   segmentTransform(b.tip + outDir * (useNeedles ? 1.25f : 0.35f), pPos + vec3(0, fSize * 0.50f, 0), 0.07f),
                   hookWire);
             TreePhotoSlot slot;
-            slot.kind = medallion ? TreePhotoSlot::Kind::Medallion : TreePhotoSlot::Kind::HangingFrame;
+            slot.kind = fKind;
             slot.pos = pPos;
             slot.normal = outDir;
             slot.yaw = outYaw + rf(rng, -0.25f, 0.25f);
@@ -1637,20 +1662,38 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         }
     }
 
-    // 4) Garland-clipped Polaroid keepsake photos spiraling around the tree
+    // 4) Garland-clipped Polaroid keepsake photos spiraling around the tree (nudge along spiral to avoid overlaps)
+    static constexpr float kGarlandNudges[] = {0.0f, 0.014f, -0.014f, 0.028f, -0.028f, 0.045f, -0.045f, 0.065f, -0.065f};
     for (int i = 0; i < wantGarlandPhotos; ++i) {
-        const float t = 0.08f + 0.76f * (static_cast<float>(i) + 0.5f) / std::max(1, wantGarlandPhotos);
-        const vec3 p = spiralPoint(t, 1.1f, 1.03f, 2.2f);
-        const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
-        TreePhotoSlot slot;
-        slot.kind = TreePhotoSlot::Kind::GarlandPolaroid;
-        slot.pos = p + outDir * (useNeedles ? 1.85f : 0.75f) + vec3(0, -1.8f, 0);
-        slot.normal = outDir;
-        slot.yaw = std::atan2(outDir.x, outDir.z) + rf(rng, -0.18f, 0.18f);
-        slot.tilt = rf(rng, -0.12f, 0.12f);
-        slot.maxSize = rf(rng, 4.8f, 6.4f) * (1.0f - t * 0.25f);
-        slot.frameColor = hexColor(0xf6f3ec);  // crisp Polaroid mat
-        tree.photoSlots.push_back(slot);
+        const float baseT = 0.08f + 0.76f * (static_cast<float>(i) + 0.5f) / std::max(1, wantGarlandPhotos);
+        const float pSizeBase = rf(rng, 4.8f, 6.4f);
+        bool placed = false;
+        // First prefer a spot clear of both photos and sculpted ornaments; fall back to strictly photo-clear.
+        for (int pass = 0; pass < 2 && !placed; ++pass) {
+            for (float dt : kGarlandNudges) {
+                const float t = baseT + dt;
+                if (t < 0.05f || t > 0.88f) continue;
+                const vec3 p = spiralPoint(t, 1.1f, 1.03f, 2.2f);
+                const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
+                const vec3 candPos = p + outDir * (useNeedles ? 1.85f : 0.75f) + vec3(0, -1.8f, 0);
+                const float pSize = pSizeBase * (1.0f - t * 0.25f);
+                const float pBound = photoBoundR(TreePhotoSlot::Kind::GarlandPolaroid, pSize, 0.0f);
+                if (!photoSpotClear(candPos, pBound)) continue;
+                if (pass == 0 && !spotClear(candPos, pSize * 0.55f)) continue;
+                TreePhotoSlot slot;
+                slot.kind = TreePhotoSlot::Kind::GarlandPolaroid;
+                slot.pos = candPos;
+                slot.normal = outDir;
+                slot.yaw = std::atan2(outDir.x, outDir.z) + rf(rng, -0.18f, 0.18f);
+                slot.tilt = rf(rng, -0.12f, 0.12f);
+                slot.maxSize = pSize;
+                slot.frameColor = hexColor(0xf6f3ec);  // crisp Polaroid mat
+                tree.photoSlots.push_back(slot);
+                placedItems.push_back({candPos, pSize * 0.62f});
+                placed = true;
+                break;
+            }
+        }
     }
 
     // Trim or prune any pine-needle shoots whose outer tips would poke through a framed photo,
@@ -2029,19 +2072,22 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     }
 
     // Representative dynamic UBO cluster lights so the tree's lights illuminate foliage, baubles & photos.
-    // On Pi (!hi), place 4 wide-range lights (topper + 3 helical body clusters) so every pixel hits the
-    // full tree glow within the 4-light GLES budget without light popping.
+    // Place outer cluster lights slightly outside the canopy/photo perimeter (r = 1.24 * R) so the FRONT
+    // faces of outward-facing photo ornaments, Polaroids, snow globes, and presents receive direct warm
+    // tree light instead of sitting in shadow behind interior-only lights (while inner lights illuminate
+    // the back faces and interior fly-through!).
     tree.clusterLights.push_back(
         {tree.topperPos, srgbToLinear(glm::mix(hexColor(0xffe8a4), tree.theme.metal, 0.35f)) * 1.45f,
-         hi ? 75.0f : 86.0f, 0.0f, true});
+         hi ? 78.0f : 90.0f, 0.0f, true});
     const int nClusters = hi ? 15 : 3;
-    const float clRange = hi ? 52.0f : 84.0f;
+    const float clRange = hi ? 68.0f : 94.0f;
     const float clGain = hi ? 0.95f : 1.18f;
     for (int i = 0; i < nClusters; ++i) {
-        const float f = (static_cast<float>(i) + 0.5f) / nClusters;
-        const float y = tree.baseY + 6.0f + f * (tree.height - 12.0f);
+        const float f = (static_cast<float>(i) + 0.35f) / nClusters;
+        const float y = tree.baseY + 2.0f + f * (tree.height - 8.0f);
         const float a = i * (hi ? 2.39996f : (2.0f * kPi / 3.0f));
-        const float r = radiusAtFrac(f) * (hi ? ((i & 1) ? 0.92f : 0.52f) : 0.80f);
+        const float r = hi ? ((i & 1) ? (radiusAtFrac(f) * 1.16f + 5.0f) : (radiusAtFrac(f) * 0.62f))
+                           : (radiusAtFrac(f) * 1.15f + 4.5f);
         tree.clusterLights.push_back({{std::cos(a) * r, y, std::sin(a) * r},
                                       srgbToLinear(pickBulbColor(i)) * clGain, clRange, rf(rng, 0.0f, 2.0f * kPi), false});
     }

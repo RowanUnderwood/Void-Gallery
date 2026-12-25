@@ -16,7 +16,8 @@ bool windowAlive(void* hwnd);
 void enableHighDpi();
 bool acquireSingleInstance();                // false if another /s instance is already running
 void showError(const std::string& title, const std::string& message);
-// Windows folder picker (modal). Returns the chosen folder (UTF-8), or "" if cancelled / unavailable.
+// Windows/Linux folder & video-file pickers (modal). Returns UTF-8 path, or "" if cancelled / unavailable.
 std::string pickFolder(void* ownerHwnd, const std::string& title, const std::string& startDir);
+std::string pickVideoFile(void* ownerHwnd, const std::string& title, const std::string& startPath);
 
 }  // namespace it::platform

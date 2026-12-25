@@ -41,17 +41,23 @@ void LivingFrames::release() {
 
 void LivingFrames::configure(bool enabled, int targetSlots, std::shared_ptr<VideoIndex> index,
                              const VideoGrabOptions& opts, int anisotropy) {
+    bool flushClips = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        const bool sourceChanged = index_ != index;
+        const std::string curRoot = index ? index->root() : std::string();
+        const bool sourceChanged = (index_ != index) || (curRoot != lastRoot_);
         enabled_ = enabled && index != nullptr && targetSlots > 0;
         targetSlots_ = enabled_ ? std::clamp(targetSlots, 1, 6) : 0;
         index_ = std::move(index);
+        lastRoot_ = curRoot;
         opts_ = opts;
         aniso_ = anisotropy;
-        if (!enabled_ || sourceChanged) readyClips_.clear();
+        if (!enabled_ || sourceChanged) {
+            readyClips_.clear();
+            flushClips = sourceChanged;
+        }
     }
-    if (!enabled) {
+    if (!enabled || flushClips) {
         release();
     } else if (static_cast<int>(clips_.size()) > targetSlots) {
         for (size_t i = targetSlots; i < clips_.size(); ++i) clips_[i].clearGl();

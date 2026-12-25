@@ -55,6 +55,7 @@ private:
     void workerLoop();
 
     std::shared_ptr<VideoIndex> index_;
+    std::string lastRoot_;
     VideoGrabOptions opts_;
     int targetSlots_ = 0;
     int aniso_ = 4;

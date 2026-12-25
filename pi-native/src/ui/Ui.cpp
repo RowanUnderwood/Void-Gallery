@@ -502,21 +502,40 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
             ImGui::SameLine();
             if (ImGui::SmallButton("Browse...##images")) a.browseLocalFolder = true;
             if (ImGui::Checkbox("Use local image folder", &pi.useLocalFolder)) {
-                if (pi.useLocalFolder) pi.useVideoFolder = false;
+                if (pi.useLocalFolder) {
+                    pi.useVideoFolder = false;
+                    pi.useVideoFile = false;
+                }
                 a.reloadSequence = true;
             }
 
             if (caps::kVideo) {
                 ImGui::Separator();
-                ImGui::TextDisabled("Local video folder: random stills & Living Frames from subfolders");
+                ImGui::TextDisabled("Local video source: random stills & Living Frames from a folder or single file");
                 ImGui::InputText("Video folder", &pi.videoFolder);
                 if (ImGui::IsItemDeactivatedAfterEdit() && pi.useVideoFolder) a.reloadSequence = true;
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Browse...##videos")) a.browseVideoFolder = true;
                 if (ImGui::Checkbox("Use local video folder", &pi.useVideoFolder)) {
-                    if (pi.useVideoFolder) pi.useLocalFolder = false;
+                    if (pi.useVideoFolder) {
+                        pi.useVideoFile = false;
+                        pi.useLocalFolder = false;
+                    }
                     a.reloadSequence = true;
                 }
+
+                ImGui::InputText("Single video file", &pi.videoFile);
+                if (ImGui::IsItemDeactivatedAfterEdit() && pi.useVideoFile) a.reloadSequence = true;
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Browse...##videofile")) a.browseVideoFile = true;
+                if (ImGui::Checkbox("Use single video file", &pi.useVideoFile)) {
+                    if (pi.useVideoFile) {
+                        pi.useVideoFolder = false;
+                        pi.useLocalFolder = false;
+                    }
+                    a.reloadSequence = true;
+                }
+
                 bool opts = ImGui::Checkbox("Avoid intros & credits", &pi.videoSkipEnds);
                 if (pi.videoSkipEnds) {
                     opts |= comboStr("Skip Amount", pi.videoSkipMode, {"auto", "custom"});
@@ -525,7 +544,9 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                         opts |= sliderD("Skip End (min)", pi.videoSkipEndMin, 0.0, 30.0, "%.1f");
                     }
                 }
-                opts |= sliderD("Skip Shorter Than (s)", pi.videoMinLengthSec, 0.0, 600.0, "%.0f");
+                if (!pi.useVideoFile) {
+                    opts |= sliderD("Skip Shorter Than (s)", pi.videoMinLengthSec, 0.0, 600.0, "%.0f");
+                }
                 opts |= ImGui::Checkbox("Reject black frames", &pi.videoRejectBlack);
                 ImGui::SameLine();
                 opts |= ImGui::Checkbox("Crop letterbox", &pi.videoCropLetterbox);
@@ -538,15 +559,16 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                     if (pi.livingFrames) opts |= sliderI("Active Living Clips", pi.livingFramesCount, 1, 6);
                 }
                 a.videoOptionsChanged |= opts;
-                if (ImGui::Button("Rescan video folder")) a.rescanVideos = true;
+                if (ImGui::Button(pi.useVideoFile ? "Reload video file" : "Rescan video folder")) a.rescanVideos = true;
                 if (!pc.videoStatus.empty()) ImGui::TextWrapped("%s", pc.videoStatus.c_str());
             }
 
-            if ((pi.useLocalFolder || pi.useVideoFolder || pc.hasCustomFiles)) {
+            if ((pi.useLocalFolder || pi.useVideoFolder || pi.useVideoFile || pc.hasCustomFiles)) {
                 ImGui::Separator();
                 if (ImGui::Button("Clear custom (back to server)")) {
                     pi.useLocalFolder = false;
                     pi.useVideoFolder = false;
+                    pi.useVideoFile = false;
                     a.clearCustom = true;
                     a.reloadSequence = true;
                 }

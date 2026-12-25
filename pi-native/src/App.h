@@ -89,12 +89,14 @@ private:
     void frame();
     void renderScene(bool stereo);
 
-    // Video folder (IT_VIDEO builds; the functions are no-ops elsewhere).
-    bool startVideoSequence();      // true if the video folder is now the image source
+    // Video source (folder or single file; IT_VIDEO builds, no-ops elsewhere).
+    bool startVideoSequence();      // true if a local video folder or single file is now the image source
     void updateVideo();             // per frame: pick up a finished scan, save learned facts
     void applyVideoOptions();
     std::string videoStatus(bool forOverlay) const;
+    double effectiveVideoMinLength() const;
     void browseFolder(bool video);
+    void browseVideoFile();
     void pollWebRemote();
     void favoriteCurrent();
     void triggerNextMode();

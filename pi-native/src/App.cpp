@@ -12,6 +12,7 @@
 
 #include <stb_image_write.h>  // implementation in main.cpp
 
+#include "assets/VideoFrameUtil.h"
 #include "assets/VideoIndex.h"
 #include "fx/Models.h"
 #include "modes/ChristmasMode.h"
@@ -465,7 +466,8 @@ VideoGrabOptions grabOptions(const PiSettings& pi) {
     o.customSkip = pi.videoSkipMode == "custom";
     o.skipStartMin = pi.videoSkipStartMin;
     o.skipEndMin = pi.videoSkipEndMin;
-    o.minLengthSec = pi.videoMinLengthSec;
+    // Never reject an explicitly chosen single video file for being shorter than the folder min-length filter.
+    o.minLengthSec = pi.useVideoFile ? 0.0 : pi.videoMinLengthSec;
     o.rejectBlack = pi.videoRejectBlack;
     o.cropLetterbox = pi.videoCropLetterbox;
     o.hdrToneMap = pi.videoHdrToneMap;
@@ -474,6 +476,10 @@ VideoGrabOptions grabOptions(const PiSettings& pi) {
     return o;
 }
 }  // namespace
+
+double App::effectiveVideoMinLength() const {
+    return cfg_.globals.pi.useVideoFile ? 0.0 : cfg_.globals.pi.videoMinLengthSec;
+}
 
 void App::syncLivingFrames() {
     if (!living_) return;
@@ -484,7 +490,10 @@ void App::syncLivingFrames() {
 
 bool App::startVideoSequence() {
     const auto& pi = cfg_.globals.pi;
-    if (!pi.useVideoFolder || pi.videoFolder.empty()) {
+    const std::string target = pi.useVideoFile     ? pi.videoFile
+                               : pi.useVideoFolder ? pi.videoFolder
+                                                   : std::string();
+    if (target.empty()) {
         syncLivingFrames();
         return false;
     }
@@ -493,15 +502,15 @@ bool App::startVideoSequence() {
         videoSource_ = std::make_shared<VideoSource>(videoIndex_);
     }
     videoSource_->setOptions(grabOptions(pi));
-    videoIndex_->setRoot(pi.videoFolder);
+    videoIndex_->setRoot(target);
     videoGen_ = videoIndex_->generation();
     char hash[32];
     std::snprintf(hash, sizeof(hash), "%016llx",
-                  static_cast<unsigned long long>(std::hash<std::string>{}(pi.videoFolder)));
+                  static_cast<unsigned long long>(std::hash<std::string>{}(target)));
     auto pooled = videoSource_->setPool(opts_.cacheDir + "/videoframes/" + hash);
     std::printf("[video] %zu saved frames for a quick start\n", pooled.size());
     videoActive_ = true;
-    streamer_->setSequence(videoSource_, videoIndex_->usable(pi.videoMinLengthSec), std::move(pooled));
+    streamer_->setSequence(videoSource_, videoIndex_->usable(effectiveVideoMinLength()), std::move(pooled));
     syncLivingFrames();
     return true;
 }
@@ -511,7 +520,7 @@ void App::updateVideo() {
     const uint64_t gen = videoIndex_->generation();
     if (gen != videoGen_) {
         videoGen_ = gen;
-        auto keys = videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec);
+        auto keys = videoIndex_->usable(effectiveVideoMinLength());
         streamer_->replaceKeys(std::move(keys));
     }
     videoIndex_->saveIfDirty(time_);
@@ -520,15 +529,26 @@ void App::updateVideo() {
 void App::applyVideoOptions() {
     if (!videoSource_) return;
     videoSource_->setOptions(grabOptions(cfg_.globals.pi));
-    if (videoActive_) streamer_->replaceKeys(videoIndex_->usable(cfg_.globals.pi.videoMinLengthSec));
+    if (videoActive_) streamer_->replaceKeys(videoIndex_->usable(effectiveVideoMinLength()));
     syncLivingFrames();
 }
 
 std::string App::videoStatus(bool forOverlay) const {
     if (!videoIndex_) return forOverlay ? std::string() : "Not scanned yet";
-    const auto p = videoIndex_->progress(cfg_.globals.pi.videoMinLengthSec);
+    const double minLen = effectiveVideoMinLength();
+    const auto p = videoIndex_->progress(minLen);
     std::string s;
     if (!p.error.empty()) return p.error;
+    if (cfg_.globals.pi.useVideoFile) {
+        const std::string root = videoIndex_->root();
+        const std::string base = root.substr(root.find_last_of("/\\") + 1);
+        if (p.scanning) return "Opening video: " + base;
+        if (p.haveList) {
+            if (p.videos == 0) return "Video not found: " + base;
+            return "Single video: " + base + (p.unusable ? " (unreadable)" : "");
+        }
+        return base;
+    }
     if (p.scanning) {
         std::string cur = p.current;
         if (cur.size() > 70) cur = "..." + cur.substr(cur.size() - 67);
@@ -550,6 +570,7 @@ std::string App::videoStatus(bool forOverlay) const {
     return s;
 }
 #else
+double App::effectiveVideoMinLength() const { return 0.0; }
 void App::syncLivingFrames() {}
 bool App::startVideoSequence() { return false; }
 void App::updateVideo() {}
@@ -578,7 +599,33 @@ void App::browseFolder(bool video) {
     if (picked.empty()) return;
     target = picked;
     pi.useVideoFolder = video;
+    pi.useVideoFile = false;
     pi.useLocalFolder = !video;
+    customFiles_.clear();
+    loadSequence();
+}
+
+void App::browseVideoFile() {
+    void* owner = nullptr;
+#if defined(IT_WINDOWS)
+    const bool restoreFullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) &&
+                                   SDL_SetWindowFullscreen(window_, 0) == 0;
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (SDL_GetWindowWMInfo(window_, &info) && info.subsystem == SDL_SYSWM_WINDOWS) owner = info.info.win.window;
+#endif
+    auto& pi = cfg_.globals.pi;
+    const std::string start = !pi.videoFile.empty() ? pi.videoFile : pi.videoFolder;
+    const std::string picked = platform::pickVideoFile(owner, "Choose a video file", start);
+#if defined(IT_WINDOWS)
+    if (restoreFullscreen && SDL_SetWindowFullscreen(window_, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
+        ui_.toast("Could not restore fullscreen");
+#endif
+    if (picked.empty()) return;
+    pi.videoFile = picked;
+    pi.useVideoFile = true;
+    pi.useVideoFolder = false;
+    pi.useLocalFolder = false;
     customFiles_.clear();
     loadSequence();
 }
@@ -759,14 +806,20 @@ void App::applyActions(const UiActions& a) {
         browseFolder(a.browseVideoFolder);
         return;
     }
+    if (a.browseVideoFile) {
+        browseVideoFile();
+        return;
+    }
     if (a.videoOptionsChanged) applyVideoOptions();
     if (a.rescanVideos) {
-        if (videoIndex_ && !videoIndex_->root().empty() && videoIndex_->root() == cfg_.globals.pi.videoFolder) {
+        auto& pi = cfg_.globals.pi;
+        const std::string target = pi.useVideoFile ? pi.videoFile : pi.videoFolder;
+        if (videoIndex_ && !videoIndex_->root().empty() && videoIndex_->root() == target) {
             videoIndex_->rescan();
-            ui_.toast("Rescanning " + cfg_.globals.pi.videoFolder);
-        } else if (!cfg_.globals.pi.videoFolder.empty()) {
-            cfg_.globals.pi.useVideoFolder = true;
-            cfg_.globals.pi.useLocalFolder = false;
+            ui_.toast((pi.useVideoFile ? "Reloading " : "Rescanning ") + target);
+        } else if (!target.empty()) {
+            if (!pi.useVideoFile) pi.useVideoFolder = true;
+            pi.useLocalFolder = false;
             loadSequence();  // starts the scan
             return;
         }
@@ -786,6 +839,7 @@ void App::applyActions(const UiActions& a) {
 // ============================================================================ frame loop
 void App::handleDrop() {
     std::vector<std::string> files;
+    std::string droppedVideo;
     for (const auto& p : dropPending_) {
         std::error_code ec;
         const fs::path path(std::u8string(reinterpret_cast<const char8_t*>(p.data()), p.size()));
@@ -794,9 +848,23 @@ void App::handleDrop() {
             files.insert(files.end(), list.begin(), list.end());
         } else if (isImageFile(p)) {
             files.push_back(p);
+        } else if (caps::kVideo && droppedVideo.empty() && isVideoFile(p) && fs::is_regular_file(path, ec)) {
+            droppedVideo = p;
         }
     }
     dropPending_.clear();
+    if (files.empty() && !droppedVideo.empty()) {
+        auto& pi = cfg_.globals.pi;
+        pi.videoFile = droppedVideo;
+        pi.useVideoFile = true;
+        pi.useVideoFolder = false;
+        pi.useLocalFolder = false;
+        customFiles_.clear();
+        const std::string base = droppedVideo.substr(droppedVideo.find_last_of("/\\") + 1);
+        ui_.toast("Single video source: " + base);
+        loadSequence();
+        return;
+    }
     if (files.empty()) {
         ui_.toast("No images in what was dropped");
         return;

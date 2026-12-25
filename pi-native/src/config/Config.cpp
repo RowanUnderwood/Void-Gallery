@@ -61,6 +61,8 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "useLocalFolder", p.useLocalFolder);
     readField(j, "useVideoFolder", p.useVideoFolder);
     readField(j, "videoFolder", p.videoFolder);
+    readField(j, "useVideoFile", p.useVideoFile);
+    readField(j, "videoFile", p.videoFile);
     readField(j, "videoSkipEnds", p.videoSkipEnds);
     readField(j, "videoSkipMode", p.videoSkipMode);
     readField(j, "videoSkipStartMin", p.videoSkipStartMin);
@@ -129,6 +131,8 @@ void writePi(json& j, const PiSettings& p) {
     j["useLocalFolder"] = p.useLocalFolder;
     j["useVideoFolder"] = p.useVideoFolder;
     j["videoFolder"] = p.videoFolder;
+    j["useVideoFile"] = p.useVideoFile;
+    j["videoFile"] = p.videoFile;
     j["videoSkipEnds"] = p.videoSkipEnds;
     j["videoSkipMode"] = p.videoSkipMode;
     j["videoSkipStartMin"] = p.videoSkipStartMin;
@@ -636,8 +640,16 @@ void Config::clampToPlatform() {
     pi.videoSkipStartMin = std::clamp(pi.videoSkipStartMin, 0.0, 30.0);
     pi.videoSkipEndMin = std::clamp(pi.videoSkipEndMin, 0.0, 30.0);
     pi.videoMinLengthSec = std::clamp(pi.videoMinLengthSec, 0.0, 600.0);
-    if (!caps::kVideo) pi.useVideoFolder = false;  // kept in the file, but this build can't decode video
-    if (pi.useVideoFolder) pi.useLocalFolder = false;
+    if (!caps::kVideo) {
+        pi.useVideoFolder = false;  // kept in the file, but this build can't decode video
+        pi.useVideoFile = false;
+    }
+    if (pi.useVideoFile) {
+        pi.useVideoFolder = false;
+        pi.useLocalFolder = false;
+    } else if (pi.useVideoFolder) {
+        pi.useLocalFolder = false;
+    }
     auto& fx = globals.fx;
     fx.chaos = std::clamp(fx.chaos, 0.0, 1.0);
     fx.maxParticles = std::clamp(fx.maxParticles, 0, caps::kMaxParticles);

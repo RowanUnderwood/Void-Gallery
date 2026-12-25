@@ -128,8 +128,28 @@ bool VideoIndex::walk(const std::string& root, ScanState& st, std::vector<Entry>
                       int threads, const std::function<void(std::vector<Entry>)>& partial) {
     std::error_code ec;
     const fs::path r = toPath(root);
-    if (root.empty() || !fs::is_directory(r, ec)) {
-        if (err) *err = "Video folder not found: " + root;
+    if (root.empty()) {
+        if (err) *err = "Video path not set";
+        return true;
+    }
+    if (fs::is_regular_file(r, ec)) {
+        const std::string name = fromPath(r.filename());
+        if (!isVideoFile(name)) {
+            if (err) *err = "Not a supported video file: " + root;
+            return true;
+        }
+        Entry en;
+        en.path = fromPath(r);
+        en.size = fs::file_size(r, ec);
+        ec.clear();
+        const auto t = fs::last_write_time(r, ec);
+        if (!ec) en.mtime = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
+        st.found = 1;
+        out.push_back(std::move(en));
+        return true;
+    }
+    if (!fs::is_directory(r, ec)) {
+        if (err) *err = "Video path not found: " + root;
         return true;
     }
     // Work queue of folders shared by the workers; the walk is done when the queue is empty and

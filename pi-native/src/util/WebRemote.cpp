@@ -269,19 +269,22 @@ function renderSourcesTab(cfg,pi,caps,rt){
   h+=`<div class="card"><div class="sec">Local Image Folder (Recursive)</div>
     <div class="ctrl"><div class="row"><input id="locInp" type="text" style="flex:1" value="${esc(pi.localFolder)}" placeholder="/path/to/photos">
       <button onclick="setPi('localFolder',document.getElementById('locInp').value,{reloadSequence:true})">Set</button></div></div>`+
-    chkHtml('Use Local Image Folder',pi.useLocalFolder,"patch({globals:{pi:{useLocalFolder:this.checked,useVideoFolder:this.checked?false:S.config.globals.pi.useVideoFolder}},reloadSequence:true})") + `</div>`;
+    chkHtml('Use Local Image Folder',pi.useLocalFolder,"patch({globals:{pi:{useLocalFolder:this.checked,useVideoFolder:this.checked?false:S.config.globals.pi.useVideoFolder,useVideoFile:this.checked?false:S.config.globals.pi.useVideoFile}},reloadSequence:true})") + `</div>`;
 
   if(caps.video){
-    h+=`<div class="card"><div class="sec">Local Video Folder</div>
-      <div class="ctrl"><div class="row"><input id="vidInp" type="text" style="flex:1" value="${esc(pi.videoFolder)}" placeholder="/path/to/videos">
+    h+=`<div class="card"><div class="sec">Local Video Source (Folder or Single File)</div>
+      <div class="ctrl"><div class="lbl"><span>Video Folder</span></div><div class="row"><input id="vidInp" type="text" style="flex:1" value="${esc(pi.videoFolder)}" placeholder="/path/to/videos">
         <button onclick="setPi('videoFolder',document.getElementById('vidInp').value,{reloadSequence:true})">Set</button></div></div>`+
-      chkHtml('Use Local Video Folder',pi.useVideoFolder,"patch({globals:{pi:{useVideoFolder:this.checked,useLocalFolder:this.checked?false:S.config.globals.pi.useLocalFolder}},reloadSequence:true})") +
+      chkHtml('Use Local Video Folder',pi.useVideoFolder,"patch({globals:{pi:{useVideoFolder:this.checked,useVideoFile:this.checked?false:S.config.globals.pi.useVideoFile,useLocalFolder:this.checked?false:S.config.globals.pi.useLocalFolder}},reloadSequence:true})") +
+      `<div class="ctrl" style="margin-top:8px"><div class="lbl"><span>Single Video File</span></div><div class="row"><input id="vidFileInp" type="text" style="flex:1" value="${esc(pi.videoFile)}" placeholder="/path/to/movie.mkv">
+        <button onclick="setPi('videoFile',document.getElementById('vidFileInp').value,{reloadSequence:true})">Set</button></div></div>`+
+      chkHtml('Use Single Video File',pi.useVideoFile,"patch({globals:{pi:{useVideoFile:this.checked,useVideoFolder:this.checked?false:S.config.globals.pi.useVideoFolder,useLocalFolder:this.checked?false:S.config.globals.pi.useLocalFolder}},reloadSequence:true})") +
       chkHtml('Avoid Intros & Credits',pi.videoSkipEnds,"setPi('videoSkipEnds',this.checked,{videoOptionsChanged:true})") +
       (pi.videoSkipEnds?selectHtml('Skip Amount',pi.videoSkipMode,['auto','custom'],"setPi('videoSkipMode',this.value,{videoOptionsChanged:true})"):'') +
       (pi.videoSkipEnds&&pi.videoSkipMode==='custom'?
         sliderHtml('vst','Skip Start (min)',pi.videoSkipStartMin,0,30,0.5,1,"setPi('videoSkipStartMin',+this.value,{videoOptionsChanged:true})") +
         sliderHtml('ven','Skip End (min)',pi.videoSkipEndMin,0,30,0.5,1,"setPi('videoSkipEndMin',+this.value,{videoOptionsChanged:true})"):'') +
-      sliderHtml('vmin','Skip Shorter Than (s)',pi.videoMinLengthSec,0,600,10,0,"setPi('videoMinLengthSec',+this.value,{videoOptionsChanged:true})") +
+      (!pi.useVideoFile?sliderHtml('vmin','Skip Shorter Than (s)',pi.videoMinLengthSec,0,600,10,0,"setPi('videoMinLengthSec',+this.value,{videoOptionsChanged:true})"):'') +
       `<div class="grid2">`+
         chkHtml('Reject Black Frames',pi.videoRejectBlack,"setPi('videoRejectBlack',this.checked,{videoOptionsChanged:true})") +
         chkHtml('Crop Letterbox',pi.videoCropLetterbox,"setPi('videoCropLetterbox',this.checked,{videoOptionsChanged:true})") +

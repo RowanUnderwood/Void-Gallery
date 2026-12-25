@@ -213,7 +213,12 @@ bool VideoSource::decodeDirect(const std::string& key, int maxEdge, DecodedImage
     return true;
 }
 
-std::string VideoSource::describe() const { return "video folder " + index_->root(); }
+std::string VideoSource::describe() const {
+    const std::string r = index_->root();
+    std::error_code ec;
+    if (!r.empty() && std::filesystem::is_regular_file(toPath(r), ec)) return "video file " + fileName(r);
+    return "video folder " + r;
+}
 
 VideoSource::Stats VideoSource::stats() const {
     Stats s;

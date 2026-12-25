@@ -36,6 +36,7 @@ struct UiActions {
     bool moodChanged = false;         // artistic mood preset picked
     bool browseLocalFolder = false;   // folder picker for the image folder
     bool browseVideoFolder = false;   // folder picker for the video folder
+    bool browseVideoFile = false;     // file picker for a single video file
     bool rescanVideos = false;
     bool videoOptionsChanged = false; // skip / clean-up / HDR / living-frame options
     bool remoteChanged = false;       // web remote enabled/port changed

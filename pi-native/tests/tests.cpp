@@ -362,6 +362,18 @@ static void testVideoConfigRoundTrip() {
     Config c2;
     c2.apply(out);
     CHECK(c2.globals.pi.videoMinLengthSec == 30.0 && !c2.globals.pi.videoCropLetterbox);
+
+    // Single video file config round-trip & mutual exclusion with folder sources.
+    Config c3;
+    c3.apply(json::parse(R"({"version": 2.2, "globals": {"pi": {"useVideoFile": true, "useVideoFolder": true,
+        "useLocalFolder": true, "videoFile": "Z:/Movies/test.mkv"}}})"));
+    c3.clampToPlatform();
+    CHECK(c3.globals.pi.videoFile == "Z:/Movies/test.mkv");
+    CHECK(c3.globals.pi.useVideoFile == caps::kVideo);
+    if (caps::kVideo) CHECK(!c3.globals.pi.useVideoFolder && !c3.globals.pi.useLocalFolder);
+    const json out3 = c3.toJson();
+    CHECK(out3["globals"]["pi"]["videoFile"] == "Z:/Movies/test.mkv");
+    CHECK(out3["globals"]["pi"]["useVideoFile"] == caps::kVideo);
 }
 
 static void testVideoIndex() {
@@ -390,6 +402,22 @@ static void testVideoIndex() {
     std::vector<VideoIndex::Entry> none;
     VideoIndex::walk(r + "/missing", st, none, &err);
     CHECK(none.empty() && !err.empty());
+
+    // Single video file walk: accepts supported video files and rejects non-video files.
+    {
+        VideoIndex::ScanState sf;
+        std::vector<VideoIndex::Entry> one;
+        std::string ferr;
+        const std::string singleFile = fromPath(root / "a.mkv");
+        CHECK(VideoIndex::walk(singleFile, sf, one, &ferr));
+        CHECK(ferr.empty() && one.size() == 1 && one[0].path == singleFile);
+
+        VideoIndex::ScanState sb;
+        std::vector<VideoIndex::Entry> bad;
+        std::string berr;
+        CHECK(VideoIndex::walk(fromPath(root / "Show" / "S01" / "e1.srt"), sb, bad, &berr));
+        CHECK(bad.empty() && !berr.empty());
+    }
 
     // Background scan, facts learned while grabbing, saved list on the next start.
     const std::string save = fromPath(root / "index.json");
@@ -726,10 +754,29 @@ static void testChristmasTreeGen() {
                     }
                 }
             }
+            // 7. Photo-to-photo separation guard: no two tree photo ornaments / Polaroids / snow globes overlap.
+            auto slotR = [](const TreePhotoSlot& sl) {
+                if (sl.kind == TreePhotoSlot::Kind::SnowGlobe && sl.globeRadius > 0.1f) return sl.globeRadius * 1.15f + 0.35f;
+                if (sl.kind == TreePhotoSlot::Kind::GarlandPolaroid) return sl.maxSize * 0.74f + 0.95f;
+                if (sl.kind == TreePhotoSlot::Kind::PresentTag) return sl.maxSize * 0.72f + 0.50f;
+                return sl.maxSize * 0.72f + 1.10f;
+            };
+            auto slotWorld = [&](const TreePhotoSlot& sl) {
+                if (sl.presentIndex >= 0 && static_cast<size_t>(sl.presentIndex) < t.presents.size())
+                    return t.presents[static_cast<size_t>(sl.presentIndex)].basePos + sl.pos;
+                return sl.pos;
+            };
+            CHECK(t.photoSlots.size() >= 18);
+            for (size_t i = 0; i < t.photoSlots.size(); ++i) {
+                for (size_t j = i + 1; j < t.photoSlots.size(); ++j) {
+                    const float minD = slotR(t.photoSlots[i]) + slotR(t.photoSlots[j]) + 1.2f;
+                    CHECK(glm::distance(slotWorld(t.photoSlots[i]), slotWorld(t.photoSlots[j])) >= minD);
+                }
+            }
         }
     }
 
-    // 7. Modern & retro blink pattern evaluation + Config round-trip.
+    // 8. Modern & retro blink pattern evaluation + Config round-trip.
     for (int pi = 0; pi < static_cast<int>(TreeBlinkPattern::Count); ++pi) {
         const auto pat = static_cast<TreeBlinkPattern>(pi);
         CHECK(blinkPatternName(pat)[0] != '\0');

@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -121,6 +122,50 @@ std::string pickFolder(void* ownerHwnd, const std::string& title, const std::str
     return result;
 }
 
+std::string pickVideoFile(void* ownerHwnd, const std::string& title, const std::string& startPath) {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::string result;
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        DWORD flags = 0;
+        dlg->GetOptions(&flags);
+        dlg->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        dlg->SetTitle(widen(title).c_str());
+        static const COMDLG_FILTERSPEC kFilters[] = {
+            {L"Video Files", L"*.mp4;*.m4v;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.mpg;*.mpeg;*.ts;*.m2ts;*.mts;*.ogv;*.vob"},
+            {L"All Files", L"*.*"},
+        };
+        dlg->SetFileTypes(2, kFilters);
+        dlg->SetFileTypeIndex(1);
+        if (!startPath.empty()) {
+            std::error_code ec;
+            std::filesystem::path sp(widen(startPath));
+            if (std::filesystem::is_regular_file(sp, ec)) sp = sp.parent_path();
+            if (!sp.empty()) {
+                IShellItem* start = nullptr;
+                if (SUCCEEDED(SHCreateItemFromParsingName(sp.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+                    dlg->SetFolder(start);
+                    start->Release();
+                }
+            }
+        }
+        if (SUCCEEDED(dlg->Show(static_cast<HWND>(ownerHwnd)))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item))) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                    result = narrow(path);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return result;
+}
+
 #else
 namespace {
 std::string envOr(const char* name, const std::string& fallback) {
@@ -175,6 +220,23 @@ std::string pickFolder(void*, const std::string& title, const std::string& start
     if (!res.empty()) return res;
     return runPicker("command -v kdialog >/dev/null 2>&1 && kdialog --title " + shellQuote(title) +
                      " --getexistingdirectory " + shellQuote(dir) + " 2>/dev/null");
+}
+
+std::string pickVideoFile(void*, const std::string& title, const std::string& startPath) {
+    std::string dir = startPath.empty() ? envOr("HOME", "/") : startPath;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(dir, ec)) dir = std::filesystem::path(dir).parent_path().string();
+    if (!dir.empty() && dir.back() != '/') dir += '/';
+    const std::string zFilter =
+        "Video files | *.mp4 *.m4v *.mkv *.avi *.mov *.wmv *.flv *.webm *.mpg *.mpeg *.ts *.m2ts *.mts *.ogv *.vob";
+    std::string res = runPicker("command -v zenity >/dev/null 2>&1 && zenity --file-selection --title=" +
+                                shellQuote(title) + " --filename=" + shellQuote(dir) + " --file-filter=" +
+                                shellQuote(zFilter) + " --file-filter='All files | *' 2>/dev/null");
+    if (!res.empty()) return res;
+    const std::string kFilter =
+        "*.mp4 *.m4v *.mkv *.avi *.mov *.wmv *.flv *.webm *.mpg *.mpeg *.ts *.m2ts *.mts *.ogv *.vob|Video files";
+    return runPicker("command -v kdialog >/dev/null 2>&1 && kdialog --title " + shellQuote(title) +
+                     " --getopenfilename " + shellQuote(dir) + " " + shellQuote(kFilter) + " 2>/dev/null");
 }
 #endif
 

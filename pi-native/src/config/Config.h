@@ -91,10 +91,12 @@ struct PiSettings {
     int textureMemoryMB = 600;         // budget used to pick per-mode texture size
     std::string localFolder;           // replaces browser upload: images loaded from this directory
     bool useLocalFolder = false;
-    // Video folder (IT_VIDEO builds with ffmpeg): random stills grabbed from the videos under
-    // videoFolder (searched recursively) as the images are needed.
+    // Video source (IT_VIDEO builds with ffmpeg): random stills grabbed from either a folder
+    // (searched recursively) or a single chosen video file as the images are needed.
     bool useVideoFolder = false;
     std::string videoFolder;
+    bool useVideoFile = false;
+    std::string videoFile;
     bool videoSkipEnds = true;         // avoid intros and credits
     std::string videoSkipMode = "auto";  // "auto" (tiers by length) | "custom" (minutes below)
     double videoSkipStartMin = 2.0;

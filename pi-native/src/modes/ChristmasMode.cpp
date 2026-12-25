@@ -834,7 +834,8 @@ void ChristmasMode::render() {
     csh.use();
     csh.set("uView", cam.view());
     csh.set("uProj", cam.proj());
-    csh.set("uAmbient", ambient * 1.45f);
+    // Gentle balanced fill keeps both front and back photo/video faces clearly legible even during dark blink beats.
+    csh.set("uAmbient", ambient * 2.0f + glm::vec3(0.55f));
     csh.set("uFogColor", ctx_.gfx.fogColor);
     csh.set("uFogDensity", fog);
     csh.set("uOpacity", opacity);

@@ -186,9 +186,9 @@ void toneMapHdrRgba16ToSrgb8(const uint16_t* src, int w, int h, HdrTransfer tran
             g = std::max(0.0f, g709);
             b = std::max(0.0f, b709);
         }
-        // Luminance-preserving Hable tone map keeps film colours saturated without hue skew.
+        // Luminance-preserving Hable tone map calibrated so 100-203 nit SDR/diffuse white matches normal SDR stills.
         const float y = std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 1e-6f);
-        const float ym = hable(y * 1.4f) * whiteInv;
+        const float ym = hable(y * 2.2f) * whiteInv;
         const float scale = ym / y;
         // Gentle roll-off desaturation on very bright highlights.
         const float desat = std::clamp((y - 1.2f) * 0.12f, 0.0f, 0.45f);
