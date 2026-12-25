@@ -3,6 +3,7 @@
 
 #define SDL_MAIN_HANDLED  // we provide main / WinMain ourselves
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -54,6 +55,9 @@ void usage() {
         "  --seconds N          benchmark duration (default 120)\n"
         "  --shot PNG           save a screenshot of the window once the scene has run for\n"
         "                       --shot-delay seconds (default 4), then quit\n"
+        "  --christmas-reel MP4 single-run hero showcase capture of Christmas mode (pipes 60 fps\n"
+        "                       frames to ffmpeg covering multiple trees, 3D lights, and blink patterns)\n"
+        "  --reel-fps FPS       frame rate for --christmas-reel (default 60)\n"
         "  --csv PATH           write per-frame benchmark CSV\n"
 #if defined(IT_VIDEO)
         "  --grab-test DIR N [K]  open N random videos under DIR, grab K frames from each (default 1),\n"
@@ -155,6 +159,7 @@ int realMain(int argc, char** argv) {
                 std::fprintf(stderr, "bad --size '%s'\n", v.c_str());
                 return 64;
             }
+            o.sizeSet = true;
         } else if (a == "--refresh") o.refresh = std::atoi(next("--refresh").c_str());
         else if (a == "--windowed") o.windowed = true;
         else if (a == "--rotate") o.rotation = std::atoi(next("--rotate").c_str());
@@ -167,6 +172,10 @@ int realMain(int argc, char** argv) {
         } else if (a == "--bench") o.benchMode = next("--bench");
         else if (a == "--shot") o.shotPath = next("--shot");
         else if (a == "--shot-delay") o.shotDelay = static_cast<float>(std::atof(next("--shot-delay").c_str()));
+        else if (a == "--christmas-reel") {
+            o.reelPath = next("--christmas-reel");
+            o.windowed = true;
+        } else if (a == "--reel-fps") o.reelFps = std::clamp(std::atoi(next("--reel-fps").c_str()), 24, 120);
         else if (a == "--seconds") o.benchSeconds = static_cast<float>(std::atof(next("--seconds").c_str()));
         else if (a == "--csv") o.benchCsv = next("--csv");
 #if defined(IT_VIDEO)

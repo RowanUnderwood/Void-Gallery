@@ -68,7 +68,7 @@ SDL_VIDEODRIVER=kmsdrm ./build/imagetunnel --source http://192.168.1.10/
 | `Space` | Pause / resume simulation |
 | `N` | Skip to next mode (with configured crossfade / warp / fade transition) |
 | `F` | Save the front-most image / video path to `favorites.txt` |
-| `1`–`4` / `5` | Jump directly to Floating / Tunnel / Grid / Maze, or toggle Random mode |
+| `1`–`5` / `6` | Jump directly to Floating / Tunnel / Grid / Maze / Christmas, or toggle Random mode |
 | `R` | Reload the server config and discard local settings (kept as `config.json.bak`) |
 | `F11` / `Alt+Enter` | Toggle fullscreen (desktop) |
 | `Esc` | Quit. The systemd service restarts the app. |
@@ -77,10 +77,12 @@ SDL_VIDEODRIVER=kmsdrm ./build/imagetunnel --source http://192.168.1.10/
 ### New Native Engine Capabilities
 
 - **Linear HDR Pipeline & Tone Mapping:** Renders 3D scenes into a linear `RGBA16F` (desktop) or `R11F_G11F_B10F` (Pi 5) framebuffer, runs a **4-level Dual Kawase HDR bloom** pyramid (¼-res start on Pi 5, ½-res on desktop), and finishes with selectable **AgX**, **Khronos PBR Neutral**, or **ACES** tone mapping, sharpened 2× SSAA resolve, optional Floating **Depth-of-Field bokeh**, and triangular IGN dithering (eliminating 8-bit dark fog banding).
-- **Static Maze Shadow Caching, Soft PCF Shadows & GGX PBR:** Maze spotlight shadow maps are cached per painting (near-zero steady-state shadow GPU cost), sampled with rotated Poisson-disk PCF, and shaded with Cook-Torrance GGX PBR + optional AmbientCG `_AmbientOcclusion` maps, baked architectural baseboards/crown molding, beveled frames, and satin canvas sheen.
-- **Video Folder Upgrades:** Fast **keyframe-only** random still grabbing, **PQ (ST 2084) & HLG BT.2020 → BT.709 HDR video tone mapping**, optional **NVDEC / D3D11VA / VA-API** hardware decode, dedicated background WebP pool writer, and optional **Living Frames** (2 s looping video clips on hero paintings and cards on desktop builds).
-- **Artistic Vision & Mood Presets:** Five curated mood presets (*Museum*, *Neon*, *Cinema*, *Chaos*, *Classic*) separate from GPU quality presets, **image-driven adaptive palette** tinting ambient/fog/lights, **volumetric Fresnel spotlight cones & drifting dust motes**, **procedural wormhole curvature** in Tunnel mode, **thin 3D card slabs** in Floating mode, **Z-wave & camera banking** in Grid mode, **Curator** auto-glancing nav & **Warp** transitions in Maze mode, **Christmas tree mode** with desktop hardware-instanced 3D pine needles (`off` / `medium` / `high` / `ultra`, default `high` on desktop, off on Pi 5), **crossfade / warp** transitions in Random mode, and optional **Audio Reactive** loopback pulsing.
-- **Modern UI & LAN Web Remote:** Native-DPI TTF typography, 5-tab settings UI, per-model Light FX checklist (`disabledModels`) with theme pack buttons, Maze texture preview swatches, Windows multi-monitor screensaver spanning (`Run on All Monitors`), Linux folder picker (`zenity`/`kdialog`), and an embedded **LAN Web Remote** (`--web-remote [port]`, default `8080`) for controlling a Pi kiosk or Spark box from a phone.
+- **Static Maze Shadow Caching, Soft PCF Shadows & GGX PBR:** Maze spotlight shadow maps are cached per painting (near-zero steady-state shadow GPU cost), sampled with rotated Poisson-disk PCF, and shaded with Cook-Torrance GGX PBR + optional AmbientCG `_AmbientOcclusion` maps, baked architectural baseboards/crown molding, ceiling-mounted track spotlight fixtures that smoothly fade in and out, beveled frames, and satin canvas sheen.
+- **Video Folder & Single Video File Sources:** Point at an entire media library **or a single movie/video file** (via **Browse…**, Web Remote, or drag-and-drop). Includes fast **keyframe-only** random still grabbing, calibrated **PQ (ST 2084) & HLG BT.2020 → BT.709 HDR video tone mapping**, optional **NVDEC / D3D11VA / VA-API** hardware decode, dedicated background WebP pool writer, and optional **Living Frames** (2 s looping animated video clips on hero ornaments, paintings, and cards on desktop builds).
+- **Procedural Christmas Tree Mode (`Christmas`):** Floating procedural evergreens with desktop hardware-instanced **3D pine needles** (`off` / `medium` / `high` / `ultra`), **physical 3D light bulbs on wires** (classic incandescent mini-bulbs, vintage 10-petal scalloped floral reflector cups, twisted-cable cluster LEDs, and weeping-willow cascade / metallic fairy micro-wires), **12 modern & retro blink patterns** (including crimson red-tipped bimetallic flashers with incandescent amber decay, plug-in thermal flashers, and rotary marquee chasers), sculpted ornaments, continuous ribbons/garlands, blown-glass snow globes, bobbing presents with photo gift tags, and Steadicam `Orbit` / `CanopyGlide` / `InteriorFly` / `LowAscent` camera choreography (see [Christmas tree mode](#christmas-tree-mode)).
+- **Artistic Vision & Mood Presets:** Five curated mood presets (*Museum*, *Neon*, *Cinema*, *Chaos*, *Classic*) separate from GPU quality presets, **image-driven adaptive palette** tinting ambient/fog/lights, **shadowed raymarched volumetric light cones** (with configurable Volumetric Quality & Intensity) & foreground depth-occluded atmospheric dust motes, **procedural wormhole curvature** in Tunnel mode, **thin 3D card slabs** in Floating mode, **Z-wave & camera banking** in Grid mode, **Curator** auto-glancing nav & **Warp** transitions in Maze mode, **crossfade / warp** transitions in Random mode, and optional **Audio Reactive** loopback pulsing.
+- **Modern UI & Full 5-Tab LAN Web Remote:** Native-DPI TTF typography, 5-tab settings UI, per-model Light FX checklist (`disabledModels`) with theme pack buttons, Maze texture preview swatches, Windows multi-monitor screensaver spanning (`Run on All Monitors`), Linux file/folder pickers (`zenity`/`kdialog`), and an embedded **LAN Web Remote** (`--web-remote [port]`, default `8080`) mirroring the full 5-tab settings panel so you can control a Pi 5 kiosk or desktop viewer from any phone or browser.
+- **Single-Run Hero Showcase Video Capture (`--christmas-reel`):** Built-in deterministic fixed-timestep recorder that pipes 60 fps frames straight to `ffmpeg` to produce a Reddit-ready H.264 MP4 showcasing multiple procedural trees, light styles, blink patterns, and camera moves using your saved image or video source.
 
 ## Windows screensaver
 
@@ -187,12 +189,9 @@ In the **Source** tab, enter a folder path and enable **Use local image folder**
 The viewer scans that folder and all subfolders for JPEG, PNG and WebP images.
 On Windows, both the image and video folder pickers temporarily leave fullscreen and restore it on selection or cancellation.
 
-### Video folder
+### Video folder & single video file
 
-**Server / Local Images → Use local video folder** shows random stills from your own videos. You pick a
-root folder (**Browse…**), every video under it is found (all subfolders), and each time a mode needs a new
-image a frame is grabbed from a random point in a random video. Frames are thrown away again as images
-scroll out, so nothing is written to disk except the list of videos.
+**Sources → Use local video folder** or **Use single video file** grabs random stills (and optional **Living Frames** looping clips) directly from your own videos. Pick a root folder (**Browse…** scans all subfolders) or a single movie/video file (also supported via drag-and-drop onto the window). Single-file mode automatically bypasses the minimum-length filter so short clips work immediately. Frames are discarded as images scroll out, so nothing is written to disk except the video index and small warm-start WebP pool.
 
 - **Formats:** MP4/M4V, MKV, AVI, MOV, WMV, FLV, WebM, MPEG/VOB, TS/M2TS, OGV, with H.264, HEVC
   (8 and 10 bit), VP8/VP9, AV1, MPEG-1/2/4 (incl. DivX/XviD), WMV 1–3/VC-1, ProRes, MJPEG, Theora and
@@ -262,10 +261,48 @@ swapped depth order. **Collisions** in the floating settings (`modes.floating.fl
 Collisions use each image's visible pixels, not the whole rectangle, so cut-out (transparent) images
 bump where they actually look solid. The web version supports `off` and `makeway`, and treats `physics` as `makeway`.
 
+### Christmas tree mode
+
+**Christmas** generates a brand-new procedurally decorated Christmas tree floating in the black void on a
+configurable timer (excluded from Random mode by default, with an **Include Christmas in Random** option in
+**Mode** settings). Light FX is intentionally kept off so the tree is illuminated purely by its own glowing
+lights and topper beam.
+
+- **Procedural silhouettes & themes:** Randomizes between *Classic Fir*, *Full Spruce*, *Alpine Spruce*, and
+  *Tiered Pine* silhouettes across six color themes (*Classic*, *Winter*, *Jewel*, *Peppermint*, *Woodland*,
+  and *Adaptive* tinted from your images).
+- **Hardware-instanced 3D pine needles (desktop):** Configurable `off` / `medium` / `high` / `ultra` (up to
+  ~600k individual tapered 3D pine needles at 250+ fps in 4K on RTX 5090), with automatic clearance around
+  every photo frame, Polaroid, and snow globe. Raspberry Pi 5 keeps lightweight foliage cones + an opaque
+  depth pre-pass to hold a steady 30+ fps even during close-ups.
+- **Physical 3D light bulbs & wires (desktop):** Four distinct strand styles — *String* (classic tapered glass
+  incandescent mini-bulbs in dark PVC sockets or vintage 10-petal scalloped floral reflector cups), *Cluster*
+  (braided dark multi-strand cable with radiating micro-LED stalks), *Cascade* (weeping-willow vertical draping
+  strands), and *Fairy* (thin metallic micro-wires) — while Pi 5 retains its fast billboard lights.
+- **12 modern & retro blink patterns:** Live-switchable from Settings or the Web Remote:
+  - *Modern:* `Combination`, `In Waves`, `Sequential`, `Slo-Glo`, `Chasing / Flash`, `Slow Fade`, `Twinkle / Flash`, `Steady On`.
+  - *Retro:* `Red-Tip Series` (bimetallic flasher bulbs blinking 4 series-wired sections), `Red-Tip Parallel`
+    (organic unsynchronized twinkle on crimson-tipped bulbs), `Thermal Flasher` (inline wall-plug switch pulsing
+    the whole tree with amber filament cool-down), and `Marquee Chaser` (3-circuit motorized rotary chase).
+- **Ornaments, keepsake photos & floating presents:** Sculpted baubles (matte/glossy/metallic/glitter),
+  finials, crystal icicles & snowflakes, bells & jingle bells, candy canes, origami, honeycomb puffs, pinecones,
+  dried botanicals, continuous tinsel/bead/popcorn/satin-ribbon garlands, decorative floating skirt, bobbing
+  wrapped presents with photo gift tags (guaranteed clear of the tree base), blown-glass snow globes with
+  swirling micro-snow, and framed hanging photos & garland Polaroids with strict photo-to-photo separation
+  and balanced front/back lighting.
+- **Steadicam camera director & hero video capture:** Smoothly cycles through `Orbit`, `CanopyGlide` (with
+  hero-photo dwell), `InteriorFly` (branch-corridor fly-through), and `LowAscent` (rising from beneath the
+  presents to the topper). To capture a standalone 60 fps H.264 showcase reel using your saved source:
+
+```bash
+imagetunnel --christmas-reel christmas_hero.mp4 --size 1920x1080 --reel-fps 60
+```
+
 ### Random mode
 
-"random" is a fifth choice in **Display Mode**. Every *Switch Every (s)* seconds it fades to black and
-switches to a different one of the four modes. The timer starts once the new mode has finished loading.
+"random" is a sixth choice in **Display Mode**. Every *Switch Every (s)* seconds it transitions (`crossfade`,
+`warp`, or `fade`) to a different mode (Floating, Tunnel, Grid, Maze — plus Christmas if opted in). The timer
+starts once the new mode has finished loading.
 - Each mode keeps its own settings, and the panel shows the settings of the mode currently on screen.
 - Random mode is stored as `globals.pi.randomMode` / `randomInterval`, not as `activeMode`, so a saved file
   still works in `index.html`. Use **Save Config** to keep it across restarts.

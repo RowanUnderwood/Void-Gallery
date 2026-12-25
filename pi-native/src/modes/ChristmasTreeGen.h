@@ -122,6 +122,7 @@ struct BulbInstance {
 struct TreeGenParams {
     std::string themeName = "random";
     std::string lightStyleName = "random";
+    std::string bulbStyleName = "random";  // "floral" | "mini" | "random" (for TreeLightStyle::String)
     std::string blinkPatternName = "random";
     glm::vec3 adaptiveAccentSrgb{0.85f, 0.65f, 0.35f};
     float ornamentDensity = 1.0f;

@@ -34,6 +34,23 @@ public:
 
     void requestNewTree();  // triggers smooth fade/warp into a freshly generated procedural tree
 
+    // Single-run hero showcase reel controls (--christmas-reel)
+    struct ReelCue {
+        std::string theme;
+        std::string lightStyle;
+        std::string bulbStyle;
+        std::string blinkPattern;
+        int startShot = 0;     // 0=Orbit, 1=CanopyGlide, 2=InteriorFly, 3=LowAscent
+        float startAngle = 0.0f;
+        uint32_t seed = 0;
+    };
+    void startReelTree(const ReelCue& cue);
+    void resetReelCamera();
+    void setReelShot(int shotIdx, float durationSec);
+    void setReelBlink(const std::string& pattern);
+    bool allPhotosReady() const { return built_ && pendingSlots_.empty(); }
+    size_t photoCount() const { return photos_.size(); }
+
 private:
     struct PhotoItem {
         TreePhotoSlot slot;
@@ -118,6 +135,8 @@ private:
     glm::vec3 velPos_{0.0f};
     glm::vec3 velLook_{0.0f};
     bool camInitialized_ = false;
+    bool reelControlled_ = false;
+    ReelCue reelCue_{};
 
     // Auto-regeneration timer
     float time_ = 0.0f;

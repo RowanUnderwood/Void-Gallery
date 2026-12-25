@@ -62,6 +62,19 @@ int App::run(const AppOptions& opts) {
     loadConfig(true);
     std::printf("[app] source %s, cache %s, config %s\n", sourceSpec_.empty() ? "(none)" : sourceSpec_.c_str(),
                 opts_.cacheDir.c_str(), overridePath_.c_str());
+    if (!opts_.reelPath.empty()) {
+        cfg_.globals.pi.randomMode = false;
+        cfg_.activeMode = "Christmas";
+        cfg_.globals.showStats = false;
+        cfg_.globals.pi.showNowPlaying = false;
+        cfg_.globals.useStereo = false;
+        cfg_.globals.pi.webRemote = false;
+        cfg_.globals.pi.audioReactive = false;
+        cfg_.globals.pi.rotation = 0;
+        cfg_.globals.pi.autoQuality = false;
+        cfg_.globals.pi.frameCap = 0;  // run uncapped while piping fixed-dt frames to ffmpeg
+        opts_.windowed = true;
+    }
     if (!opts_.benchMode.empty()) {
         cfg_.globals.pi.randomMode = false;  // benchmark exactly the requested mode
         if (cfg_.modes.count(opts_.benchMode)) cfg_.activeMode = opts_.benchMode;
@@ -138,12 +151,26 @@ int App::run(const AppOptions& opts) {
     audio_.setEnabled(cfg_.globals.pi.audioReactive && opts_.saver != SaverMode::Preview);
     mode_ = modes_.at(cfg_.activeMode).get();
     loadSequence();  // builds the active mode once the image list is known
+    if (!opts_.reelPath.empty()) initReel();
     cursorShown_ = opts_.saver == SaverMode::Config || (opts_.windowed && opts_.saver == SaverMode::None);
     SDL_ShowCursor(cursorShown_ ? SDL_ENABLE : SDL_DISABLE);
 
     lastFrame_ = SDL_GetPerformanceCounter();
     while (running_) frame();
 
+    if (!opts_.reelPath.empty()) {
+        cfg_.globals.pi.randomMode = false;
+        cfg_.activeMode = "Christmas";
+        cfg_.globals.showStats = false;
+        cfg_.globals.pi.showNowPlaying = false;
+        cfg_.globals.useStereo = false;
+        cfg_.globals.pi.webRemote = false;
+        cfg_.globals.pi.audioReactive = false;
+        cfg_.globals.pi.rotation = 0;
+        cfg_.globals.pi.autoQuality = false;
+        cfg_.globals.pi.frameCap = 0;  // run uncapped while piping fixed-dt frames to ffmpeg
+        opts_.windowed = true;
+    }
     if (!opts_.benchMode.empty()) {
         if (mode_) std::printf("[bench] %s\n", mode_->status().c_str());
         benchPassed_ = bench_.finish(opts_.benchCsv);
@@ -221,12 +248,19 @@ bool App::initWindow() {
                                            SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
             }
         } else if (opts_.saver == SaverMode::Config || opts_.windowed) {
-            const int w = opts_.saver == SaverMode::Config ? primary.w * 7 / 10 : 1280;
-            const int h = opts_.saver == SaverMode::Config ? primary.h * 7 / 10 : 720;
+            const bool reel = !opts_.reelPath.empty();
+            const int w = opts_.saver == SaverMode::Config ? primary.w * 7 / 10
+                          : (reel || opts_.sizeSet)        ? opts_.width
+                                                           : 1280;
+            const int h = opts_.saver == SaverMode::Config ? primary.h * 7 / 10
+                          : (reel || opts_.sizeSet)        ? opts_.height
+                                                           : 720;
+            const Uint32 flags =
+                SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (reel ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE);
             window_ = SDL_CreateWindow(opts_.saver == SaverMode::Config ? "Image Tunnel - Screensaver Settings"
-                                                                         : "Image Tunnel",
-                                       SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h,
-                                       SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                                       : reel                           ? "Image Tunnel - Christmas Hero Reel Capture"
+                                                                        : "Image Tunnel",
+                                       SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
         } else {
             // Pi kiosk: fullscreen in the closest display mode to the requested one (default 1080p60).
             window_ = SDL_CreateWindow("Image Tunnel", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, opts_.width,
@@ -280,6 +314,7 @@ void App::createBlankWindows() {
 }
 
 void App::shutdown() {
+    closeReel();
     remote_.stop();
     audio_.setEnabled(false);
     // GL objects must go before the context.
@@ -1291,8 +1326,11 @@ void App::frame() {
     const uint64_t start = SDL_GetPerformanceCounter();
     const float frameMs = static_cast<float>(seconds(start - lastFrame_) * 1000.0);
     lastFrame_ = start;
-    const float dt = std::clamp(frameMs / 1000.0f, 0.0f, 0.1f);
-    const float simDt = paused_ ? 0.0f : dt;
+    const float realDt = std::clamp(frameMs / 1000.0f, 0.0f, 0.1f);
+    const bool reelMode = !opts_.reelPath.empty();
+    const float reelDt = 1.0f / static_cast<float>(std::max(24, opts_.reelFps));
+    const float dt = (reelMode && reelRecording_ && !reelWaitingFill_) ? reelDt : realDt;
+    const float simDt = paused_ ? 0.0f : ((reelMode && reelWaitingFill_) ? 0.0f : dt);
     time_ += simDt;
     ctx_->time = time_;
     ctx_->frameIndex = ++frameIndex_;
@@ -1353,8 +1391,8 @@ void App::frame() {
     const bool noSource = sourceSpec_.empty() && customFiles_.empty() && !pi.useLocalFolder && !videoActive_;
     const bool showWelcome = noSource && !ui_.settingsVisible && opts_.saver != SaverMode::Run &&
                              opts_.saver != SaverMode::Preview;
-    const bool showNow = (pi.showNowPlaying || paused_) && !stereo && opts_.saver != SaverMode::Preview;
-    const bool needUi = ui_.settingsVisible || showStats || loading || showWelcome || showNow || ui_.toastActive();
+    const bool showNow = (pi.showNowPlaying || paused_) && !stereo && opts_.saver != SaverMode::Preview && !reelMode;
+    const bool needUi = !reelMode && (ui_.settingsVisible || showStats || loading || showWelcome || showNow || ui_.toastActive());
     const float squish = mode_->frameSquish();
 
     const bool composed = (rotation != 0 && (needUi || stereo)) || squish < 0.999f;
@@ -1462,6 +1500,12 @@ void App::frame() {
     if (randomFade_ > 0.0f && pi.randomTransition == "fade")
         gfx_->drawRect2D(0, 0, static_cast<float>(logicalW_), static_cast<float>(logicalH_), {0, 0, 0, randomFade_},
                          logicalW_, logicalH_);
+    if (reelMode) {
+        const float rf = reelFadeAlpha();
+        if (rf > 0.002f)
+            gfx_->drawRect2D(0, 0, static_cast<float>(logicalW_), static_cast<float>(logicalH_), {0, 0, 0, rf},
+                             logicalW_, logicalH_);
+    }
 
     if (needUi && opts_.saver != SaverMode::Preview) {
         ui_.beginFrame(logicalW_, logicalH_);
@@ -1588,6 +1632,7 @@ void App::frame() {
 
     gpuTimer_->end();
     const float cpuMs = static_cast<float>(seconds(SDL_GetPerformanceCounter() - start) * 1000.0);
+    if (reelMode) reelStepAfterRender();
     if (!opts_.shotPath.empty() && readySince_ >= 0) {
         // Test hook: IT_SHOT_AFTER_HIT=1 waits for the first Light FX picture hit instead.
         static const bool afterHit = std::getenv("IT_SHOT_AFTER_HIT") != nullptr;
@@ -1627,6 +1672,19 @@ void App::frame() {
     }
 
     // Benchmark: start after the scene has been ready for 2 s.
+    if (!opts_.reelPath.empty()) {
+        cfg_.globals.pi.randomMode = false;
+        cfg_.activeMode = "Christmas";
+        cfg_.globals.showStats = false;
+        cfg_.globals.pi.showNowPlaying = false;
+        cfg_.globals.useStereo = false;
+        cfg_.globals.pi.webRemote = false;
+        cfg_.globals.pi.audioReactive = false;
+        cfg_.globals.pi.rotation = 0;
+        cfg_.globals.pi.autoQuality = false;
+        cfg_.globals.pi.frameCap = 0;  // run uncapped while piping fixed-dt frames to ffmpeg
+        opts_.windowed = true;
+    }
     if (!opts_.benchMode.empty()) {
         if (!benchStarted_ && readySince_ >= 0 && time_ - readySince_ > 2.0f) {
             float targetHz = refreshHz_;
@@ -1658,6 +1716,168 @@ void App::saveShot() {
     std::printf("[shot] %s %s (%dx%d)\n", ok ? "saved" : "FAILED", opts_.shotPath.c_str(), screenW_, screenH_);
     opts_.shotPath.clear();
     running_ = false;
+}
+
+// --christmas-reel: choreographed 4-act hero showcase capture piped at fixed timestep straight to ffmpeg.
+void App::initReel() {
+    reelActs_ = {
+        {"Classic Holiday + Floral Crown Reflector Bulbs (In Waves)",
+         "classic", "string", "floral", "waves", 0, 0.35f, 122509u, 11.5f, 4.6f, 1, 7.5f, ""},
+        {"Jewel Theme + Retro Red-Tipped Parallel Flashers (Canopy -> Interior)",
+         "jewel", "string", "mini", "red_tip_parallel", 1, 1.40f, 122502u, 11.0f, 5.2f, 2, 6.4f, ""},
+        {"Frosted Winter + Weeping-Willow Cascade Lights (Presents Ascent -> Orbit)",
+         "winter", "cascade", "random", "chasing", 3, 2.55f, 122517u, 10.5f, 6.2f, 0, 5.2f, ""},
+        {"Candlelit Woodland + Cluster LEDs (Marquee -> Thermal Flasher Finale)",
+         "woodland", "cluster", "random", "marquee", 1, 4.10f, 122504u, 11.0f, 4.8f, 0, 6.8f, "thermal_flasher"},
+    };
+    reelAct_ = 0;
+    reelActTime_ = 0.0f;
+    reelWarmupSec_ = 0.0f;
+    reelFillWaitSec_ = 0.0f;
+    reelMidFired_ = false;
+    reelRecording_ = false;
+    reelWaitingFill_ = false;
+    reelFrames_ = 0;
+    if (christmas_ && !reelActs_.empty()) {
+        const auto& a = reelActs_[0];
+        christmas_->startReelTree({a.theme, a.lightStyle, a.bulbStyle, a.blinkPattern, a.startShot, a.startAngle, a.seed});
+        std::printf("[reel] warming up Act 1/4: %s (%dx%d @ %d fps)\n", a.label.c_str(), screenW_, screenH_,
+                    opts_.reelFps);
+    }
+}
+
+void App::closeReel() {
+    if (!reelPipe_) return;
+#if defined(_WIN32)
+    const int rc = _pclose(reelPipe_);
+#else
+    const int rc = pclose(reelPipe_);
+#endif
+    reelPipe_ = nullptr;
+    std::printf("[reel] finished %d frames -> %s (ffmpeg exit %d)\n", reelFrames_, opts_.reelPath.c_str(), rc);
+}
+
+float App::reelFadeAlpha() const {
+    if (!reelRecording_ || reelWaitingFill_ || reelAct_ >= static_cast<int>(reelActs_.size())) return 1.0f;
+    const auto& a = reelActs_[static_cast<size_t>(reelAct_)];
+    const float fadeIn = 0.65f;
+    const float fadeOut = (reelAct_ + 1 == static_cast<int>(reelActs_.size())) ? 1.10f : 0.65f;
+    float alpha = 0.0f;
+    if (reelActTime_ < fadeIn) alpha = std::max(alpha, 1.0f - smoothstep01(reelActTime_ / fadeIn));
+    const float rem = a.duration - reelActTime_;
+    if (rem < fadeOut) alpha = std::max(alpha, 1.0f - smoothstep01(std::max(0.0f, rem) / fadeOut));
+    return std::clamp(alpha, 0.0f, 1.0f);
+}
+
+void App::reelStepAfterRender() {
+    if (!christmas_ || reelActs_.empty()) return;
+
+    // 1. Pre-warm until video frames, all Act 1 photo slots, and initial LivingFrames clips are ready.
+    if (!reelRecording_) {
+        reelWarmupSec_ += 1.0f / 60.0f;
+        const bool wantLive = videoActive_ && cfg_.globals.pi.livingFrames && living_ && cfg_.globals.pi.livingFramesCount > 0;
+        const int needClips = wantLive ? std::min(3, cfg_.globals.pi.livingFramesCount) : 0;
+        const bool liveReady = !wantLive || living_->activeClipCount() >= needClips || reelWarmupSec_ >= 14.0f;
+        const bool photosReady = streamer_->preloaded() && christmas_->allPhotosReady();
+        if (!(photosReady && liveReady) && reelWarmupSec_ < 20.0f) {
+            SDL_Delay(12);
+            return;
+        }
+        std::printf("[reel] warmup complete in %.1fs (photos=%zu, livingClips=%d, source=%s)\n", reelWarmupSec_,
+                    christmas_->photoCount(), living_ ? living_->activeClipCount() : 0,
+                    videoActive_ ? streamer_->source()->describe().c_str() : sourceSpec_.c_str());
+
+        std::error_code ec;
+        const fs::path outP = toPath(opts_.reelPath);
+        if (outP.has_parent_path()) fs::create_directories(outP.parent_path(), ec);
+
+        char cmd[2048];
+        std::snprintf(cmd, sizeof(cmd),
+                      "ffmpeg -y -loglevel error -f rawvideo -pixel_format rgba -video_size %dx%d -framerate %d -i - "
+                      "-vf vflip -c:v libx264 -preset medium -crf 20 -maxrate 14M -bufsize 28M -pix_fmt yuv420p "
+                      "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart \"%s\"",
+                      screenW_, screenH_, opts_.reelFps, opts_.reelPath.c_str());
+#if defined(_WIN32)
+        reelPipe_ = _popen(cmd, "wb");
+#else
+        reelPipe_ = popen(cmd, "w");
+#endif
+        if (!reelPipe_) {
+            std::fprintf(stderr, "[reel] FAILED to launch ffmpeg pipe: %s\n", cmd);
+            exitCode_ = 1;
+            running_ = false;
+            return;
+        }
+        reelBuf_.resize(static_cast<size_t>(screenW_) * static_cast<size_t>(screenH_) * 4);
+        christmas_->resetReelCamera();
+        reelRecording_ = true;
+        reelActTime_ = 0.0f;
+        reelMidFired_ = false;
+        std::printf("[reel] recording Act 1/%zu: %s\n", reelActs_.size(), reelActs_[0].label.c_str());
+        return;  // next frame renders cleanly from the reset Act 1 starting camera
+    }
+
+    // 2. While waiting for a freshly rebuilt tree's photo slots to fill (screen is black), hold pipe writes.
+    if (reelWaitingFill_) {
+        reelFillWaitSec_ += 1.0f / 60.0f;
+        if (!christmas_->allPhotosReady() && reelFillWaitSec_ < 3.0f) {
+            SDL_Delay(6);
+            return;
+        }
+        reelWaitingFill_ = false;
+        christmas_->resetReelCamera();
+        std::printf("[reel] recording Act %d/%zu: %s (photos=%zu)\n", reelAct_ + 1, reelActs_.size(),
+                    reelActs_[static_cast<size_t>(reelAct_)].label.c_str(), christmas_->photoCount());
+        return;
+    }
+
+    // 3. Read back the current resolved frame and stream it to ffmpeg.
+    if (reelPipe_) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, screenW_, screenH_, GL_RGBA, GL_UNSIGNED_BYTE, reelBuf_.data());
+        for (size_t i = 3; i < reelBuf_.size(); i += 4) reelBuf_[i] = 255;
+        if (std::fwrite(reelBuf_.data(), 1, reelBuf_.size(), reelPipe_) != reelBuf_.size()) {
+            std::fprintf(stderr, "[reel] ffmpeg pipe write error at frame %d\n", reelFrames_);
+            closeReel();
+            exitCode_ = 1;
+            running_ = false;
+            return;
+        }
+        ++reelFrames_;
+    }
+
+    const float reelDt = 1.0f / static_cast<float>(std::max(24, opts_.reelFps));
+    reelActTime_ += reelDt;
+    const auto& act = reelActs_[static_cast<size_t>(reelAct_)];
+
+    if (reelFrames_ % opts_.reelFps == 0) {
+        std::printf("[reel] act %d/%zu  t=%.1fs/%.1fs  total=%d frames  %s\n", reelAct_ + 1, reelActs_.size(),
+                    reelActTime_, act.duration, reelFrames_, christmas_->status().c_str());
+    }
+
+    if (!reelMidFired_ && reelActTime_ >= act.midTime) {
+        reelMidFired_ = true;
+        if (act.midShot >= 0) christmas_->setReelShot(act.midShot, act.midShotDur);
+        if (!act.midBlink.empty()) christmas_->setReelBlink(act.midBlink);
+    }
+
+    if (reelActTime_ >= act.duration) {
+        ++reelAct_;
+        if (reelAct_ >= static_cast<int>(reelActs_.size())) {
+            closeReel();
+            exitCode_ = 0;
+            running_ = false;
+            return;
+        }
+        const auto& next = reelActs_[static_cast<size_t>(reelAct_)];
+        christmas_->startReelTree(
+            {next.theme, next.lightStyle, next.bulbStyle, next.blinkPattern, next.startShot, next.startAngle, next.seed});
+        reelActTime_ = 0.0f;
+        reelFillWaitSec_ = 0.0f;
+        reelMidFired_ = false;
+        reelWaitingFill_ = true;
+    }
 }
 
 }  // namespace it

@@ -1862,6 +1862,8 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
         if (tree.lightStyle == TreeLightStyle::String) {
             bool floral = rf(rng, 0.0f, 1.0f) < 0.50f;
+            if (params.bulbStyleName == "floral") floral = true;
+            else if (params.bulbStyleName == "mini") floral = false;
             if (const char* envB = std::getenv("IT_TREE_BULB_STYLE"); envB && *envB) {
                 if (std::string(envB) == "floral") floral = true;
                 else if (std::string(envB) == "mini") floral = false;

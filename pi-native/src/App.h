@@ -42,7 +42,8 @@ struct AppOptions {
     std::string cacheDir;        // default: platform::cacheDir()
     std::string configDir;       // default: platform::configDir()
     bool windowed = false;
-    int width = 1920, height = 1080, refresh = 60;  // Pi display mode
+    bool sizeSet = false;
+    int width = 1920, height = 1080, refresh = 60;  // Pi display mode / --windowed --size / --christmas-reel
     int rotation = -1;  // --rotate: monitor rotation (deg CW); overrides config when >= 0
     int frameCap = -1;  // --frame-cap: 30 | 60 | 120 overrides config; 0 = vsync off / unlocked
     int decodeThreads = 0;  // 0 = auto
@@ -51,6 +52,8 @@ struct AppOptions {
     std::string benchCsv;
     std::string shotPath;        // --shot: save the window as PNG `shotDelay` s after the scene is ready, then quit
     float shotDelay = 4.0f;
+    std::string reelPath;        // --christmas-reel: single-run multi-tree hero video capture via ffmpeg pipe
+    int reelFps = 60;
     SaverMode saver = SaverMode::None;
     void* previewParent = nullptr;  // HWND for /p
     int webRemotePort = -1;         // --web-remote [port]: >= 0 enables LAN web remote
@@ -70,6 +73,10 @@ private:
     void createBlankWindows();
     void shutdown();
     void saveShot();  // --shot
+    void initReel();
+    void closeReel();
+    float reelFadeAlpha() const;
+    void reelStepAfterRender();
 
     void loadConfig(bool useOverride);
     std::string resolveSource(const json* local) const;
@@ -178,6 +185,34 @@ private:
     float randomFade_ = 0.0f;
     bool captureCrossfade_ = false;
     bool glDebug_ = false;  // IT_GL_DEBUG=1: report glGetError() every frame
+
+    // Single-run Christmas hero showcase video capture (--christmas-reel)
+    struct ReelAct {
+        std::string label;
+        std::string theme;
+        std::string lightStyle;
+        std::string bulbStyle;
+        std::string blinkPattern;
+        int startShot = 0;
+        float startAngle = 0.0f;
+        uint32_t seed = 0;
+        float duration = 11.0f;
+        float midTime = 5.0f;
+        int midShot = -1;
+        float midShotDur = 6.0f;
+        std::string midBlink;
+    };
+    std::vector<ReelAct> reelActs_;
+    FILE* reelPipe_ = nullptr;
+    std::vector<unsigned char> reelBuf_;
+    int reelAct_ = 0;
+    float reelActTime_ = 0.0f;
+    float reelWarmupSec_ = 0.0f;
+    float reelFillWaitSec_ = 0.0f;
+    bool reelMidFired_ = false;
+    bool reelRecording_ = false;
+    bool reelWaitingFill_ = false;
+    int reelFrames_ = 0;
 };
 
 }  // namespace it

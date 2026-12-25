@@ -69,6 +69,7 @@ size_t ChristmasMode::texturesNeeded() const {
 }
 
 TreeBlinkPattern ChristmasMode::activeBlinkPattern() const {
+    if (reelControlled_) return tree_.blinkPattern;
     if (const char* envB = std::getenv("IT_TREE_BLINK"); envB && *envB) {
         TreeBlinkPattern p;
         if (parseBlinkPattern(envB, p)) return p;
@@ -111,6 +112,44 @@ void ChristmasMode::requestNewTree() {
         return;
     }
     regen_ = Regen::FadingOut;
+}
+
+void ChristmasMode::startReelTree(const ReelCue& cue) {
+    reelControlled_ = true;
+    reelCue_ = cue;
+    regen_ = Regen::None;
+    fade_ = 0.0f;
+    buildTree();
+}
+
+void ChristmasMode::resetReelCamera() {
+    if (!reelControlled_) return;
+    shot_ = static_cast<CamShot>(std::clamp(reelCue_.startShot, 0, static_cast<int>(CamShot::Count) - 1));
+    shotTime_ = 0.0f;
+    shotDuration_ = 12.0f;
+    camAngle_ = reelCue_.startAngle;
+    focusPhotoIdx_ = -1;
+    focusTimer_ = 0.0f;
+    velPos_ = glm::vec3(0.0f);
+    velLook_ = glm::vec3(0.0f);
+    camInitialized_ = false;
+}
+
+void ChristmasMode::setReelShot(int shotIdx, float durationSec) {
+    if (!reelControlled_) return;
+    shot_ = static_cast<CamShot>(std::clamp(shotIdx, 0, static_cast<int>(CamShot::Count) - 1));
+    shotTime_ = 0.0f;
+    shotDuration_ = std::max(1.0f, durationSec);
+    focusPhotoIdx_ = -1;
+    focusTimer_ = 0.0f;
+    if (shot_ == CamShot::InteriorFly && !tree_.corridors.empty())
+        shotCorridor_ = (shotCorridor_ + 1) % static_cast<int>(tree_.corridors.size());
+}
+
+void ChristmasMode::setReelBlink(const std::string& pattern) {
+    reelCue_.blinkPattern = pattern;
+    TreeBlinkPattern p;
+    if (parseBlinkPattern(pattern, p)) tree_.blinkPattern = p;
 }
 
 void ChristmasMode::enter() {
@@ -273,11 +312,17 @@ void ChristmasMode::buildTree() {
     clearTree();
     const auto& pi = ctx_.cfg.globals.pi;
     TreeGenParams p;
-    p.themeName = pi.treeTheme;
-    p.lightStyleName = pi.treeLightStyle;
-    if (const char* envL = std::getenv("IT_TREE_LIGHTS"); envL && *envL) p.lightStyleName = envL;
-    p.blinkPatternName = pi.treeBlinkPattern;
-    if (const char* envB = std::getenv("IT_TREE_BLINK"); envB && *envB) p.blinkPatternName = envB;
+    p.themeName = reelControlled_ && !reelCue_.theme.empty() ? reelCue_.theme : pi.treeTheme;
+    p.lightStyleName = reelControlled_ && !reelCue_.lightStyle.empty() ? reelCue_.lightStyle : pi.treeLightStyle;
+    if (!reelControlled_) {
+        if (const char* envL = std::getenv("IT_TREE_LIGHTS"); envL && *envL) p.lightStyleName = envL;
+    }
+    p.bulbStyleName = reelControlled_ && !reelCue_.bulbStyle.empty() ? reelCue_.bulbStyle : std::string("random");
+    p.blinkPatternName = reelControlled_ && !reelCue_.blinkPattern.empty() ? reelCue_.blinkPattern : pi.treeBlinkPattern;
+    if (!reelControlled_) {
+        if (const char* envB = std::getenv("IT_TREE_BLINK"); envB && *envB) p.blinkPatternName = envB;
+    }
+    if (reelControlled_ && reelCue_.seed != 0) rng_.seed(reelCue_.seed);
     p.adaptiveAccentSrgb =
         glm::pow(glm::clamp(ctx_.accentColor, glm::vec3(0.08f), glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
     p.ornamentDensity = static_cast<float>(pi.treeOrnamentDensity);
@@ -329,10 +374,12 @@ void ChristmasMode::buildTree() {
     }
 
     treeAge_ = 0.0f;
-    shot_ = CamShot::Orbit;
+    shot_ = reelControlled_
+                ? static_cast<CamShot>(std::clamp(reelCue_.startShot, 0, static_cast<int>(CamShot::Count) - 1))
+                : CamShot::Orbit;
     shotTime_ = 0.0f;
-    shotDuration_ = 16.0f;
-    camAngle_ = frand() * 2.0f * kPi;
+    shotDuration_ = reelControlled_ ? 12.0f : 16.0f;
+    camAngle_ = reelControlled_ ? reelCue_.startAngle : frand() * 2.0f * kPi;
     focusPhotoIdx_ = -1;
     focusTimer_ = 0.0f;
     velPos_ = glm::vec3(0.0f);
@@ -430,7 +477,7 @@ void ChristmasMode::updateCamera(float dt) {
                                                           : 0.21f;
     camAngle_ += dt * speed * angRate;
 
-    if (shotTime_ >= shotDuration_) {
+    if (!reelControlled_ && shotTime_ >= shotDuration_) {
         shotTime_ = 0.0f;
         focusPhotoIdx_ = -1;
         focusTimer_ = 0.0f;
@@ -610,21 +657,23 @@ void ChristmasMode::update(float dt, float time) {
     if (photoFramesDirty_) rebuildPhotoFrames();
 
     // Auto-regenerate a brand-new procedural tree on timer (with smooth fade/warp transition).
-    if (regen_ == Regen::None) {
-        treeAge_ += dt;
-        if (treeAge_ >= static_cast<float>(ctx_.cfg.globals.pi.treeRegenInterval)) requestNewTree();
-    } else if (regen_ == Regen::FadingOut) {
-        fade_ += dt / kRegenFadeSec;
-        if (fade_ >= 1.0f) {
-            fade_ = 1.0f;
-            buildTree();
-            regen_ = Regen::FadingIn;
-        }
-    } else if (regen_ == Regen::FadingIn) {
-        fade_ -= dt / kRegenFadeSec;
-        if (fade_ <= 0.0f) {
-            fade_ = 0.0f;
-            regen_ = Regen::None;
+    if (!reelControlled_) {
+        if (regen_ == Regen::None) {
+            treeAge_ += dt;
+            if (treeAge_ >= static_cast<float>(ctx_.cfg.globals.pi.treeRegenInterval)) requestNewTree();
+        } else if (regen_ == Regen::FadingOut) {
+            fade_ += dt / kRegenFadeSec;
+            if (fade_ >= 1.0f) {
+                fade_ = 1.0f;
+                buildTree();
+                regen_ = Regen::FadingIn;
+            }
+        } else if (regen_ == Regen::FadingIn) {
+            fade_ -= dt / kRegenFadeSec;
+            if (fade_ <= 0.0f) {
+                fade_ = 0.0f;
+                regen_ = Regen::None;
+            }
         }
     }
 

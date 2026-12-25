@@ -1,8 +1,8 @@
 # Void-Gallery 🌌
 
-Void-Gallery is an immersive, high-performance WebGL image gallery built with Three.js. It transforms standard image directories into mesmerizing 3D environments, featuring infinite tunnels, floating chaos, and grid-based galleries.
+Void-Gallery is an immersive, high-performance 3D image & video gallery and screensaver. All active development now targets the **native C++20 / SDL2 viewer** in [`pi-native/`](pi-native/) (built for **Raspberry Pi 5 kiosks**, **RTX Spark / Linux GPUs**, and **Windows x64 / ARM64 `.scr` screensavers**); the legacy Three.js web frontend (`index.html`) is deprecated.
 
-The project includes a robust Python asset pipeline that optimizes, resizes, and sequences large image collections for web delivery. It also has a native C++ viewer that runs as a Raspberry Pi 5 kiosk and as a Windows screensaver (see [Native Viewers](#-native-viewers-raspberry-pi-5--windows)).
+The repository also includes a multithreaded Python asset pipeline (`process_assets.py` / `gui.py`) that optimizes, resizes, and sequences large image collections into WebP + manifest format for HTTP serving.
 
 ---
 
@@ -136,16 +136,22 @@ Maze mode needs wall, floor and ceiling textures in `textures/<Name>/<Name>_{Col
 
 ---
 
-## 🖥️ Native Viewers (Raspberry Pi 5 + Windows)
+## 🖥️ Native Viewers (Raspberry Pi 5, RTX Spark & Windows)
 
-`pi-native/` is a C++20 / SDL2 port of all four modes, plus a fifth "random" mode that switches between them on a timer. The same code builds for two platforms. Both read the same image folders and config files as the web version, either over HTTP from this site or from a local copy of it.
+`pi-native/` is a standalone C++20 / SDL2 engine supporting **five display modes** (*Floating*, *Tunnel*, *Grid*, *Maze*, and procedural **Christmas Tree**) plus *Random* mode across Raspberry Pi 5, Linux/Spark GPUs, and Windows desktop/ARM64.
 
-| | Raspberry Pi 5 | Windows |
-|---|---|---|
-| Graphics | OpenGL ES 3.1 | OpenGL 4.3+ |
-| Runs as | Fullscreen kiosk under systemd | `ImageTunnel.scr` screensaver, plus `imagetunnel.exe` for the console |
-| Frame rate | Locked 30 fps, also on a portrait (rotated) monitor | 30 / 60 / 120 or unlocked |
-| Extras | — | 3D side-by-side, roughness maps, shadows on every maze spotlight, drag & drop, quality presets up to 2× supersampling, hardware-instanced 3D Christmas tree pine needles (`medium` / `high` / `ultra`), **video folder** (random stills from your own videos) |
+| | Raspberry Pi 5 | RTX Spark (Linux GPU / Windows ARM64) | Windows Desktop (e.g. RTX 5090) |
+|---|---|---|---|
+| Graphics | OpenGL ES 3.1 (Mesa V3D) | OpenGL 4.3+ core | OpenGL 4.3+ core |
+| Runs as | KMS/DRM kiosk under systemd | Fullscreen / windowed / kiosk | `ImageTunnel.scr` screensaver + `imagetunnel.exe` |
+| Frame rate | Locked 30 / 60 fps (incl. portrait rotation) | 30 / 60 / 120 or unlocked (VRR) | 30 / 60 / 120 or unlocked (VRR) |
+| Highlights | Linear HDR / Dual Kawase bloom, full 5-tab LAN Web Remote, steady 30+ fps Christmas mode | Linear `RGBA16F` HDR, AgX/PBR-Neutral/ACES, 3D pine needles & physical 3D light bulbs, video folder & single video file + Living Frames | 2× SSAA + 8× MSAA Ultra preset, 3D SBS, shadowed raymarched volumetric cones, 3D pine needles & 3D light bulbs (12 blink patterns), `--christmas-reel` 60 fps video capture |
+
+### Recent Highlights in `pi-native/`
+- **Procedural Christmas Tree Mode:** Floating evergreens in 4 silhouettes & 6 themes, desktop hardware-instanced **3D pine needles** (`medium` / `high` / `ultra`), **physical 3D glass bulbs & wires** (classic mini-bulbs, vintage 10-petal floral reflector cups, twisted-cable cluster LEDs, weeping-willow cascade & fairy micro-wires), **12 modern & retro blink patterns** (including red-tipped bimetallic flashers, plug-in thermal flashers, and rotary marquee chasers), sculpted ornaments, snow globes, floating presents with photo tags, non-overlapping photo ornaments, Steadicam camera director, and single-run `--christmas-reel <out.mp4>` hero video capture.
+- **Video Folder & Single Video File Sources:** Grab random stills + **Living Frames** looping video clips from an entire video library or a single video file (with HDR10 PQ/HLG tone mapping, letterbox cropping, black-frame rejection, and HW decode).
+- **Full 5-Tab LAN Web Remote (`--web-remote [port]`):** Control every mode, source, Light FX model, Christmas light/blink setting, and quality option on a Pi 5 kiosk or desktop box from any browser or phone.
+- **Shadowed Raymarched Volumetric Cones & Maze Polish:** High-quality volumetric light beams with Intensity/Quality controls, ceiling-mounted track fixtures in Maze mode, foreground depth-occluded dust motes, and wormhole-aligned particle emitters.
 
 ### 🍓 Raspberry Pi 5 kiosk
 
