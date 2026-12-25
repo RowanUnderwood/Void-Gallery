@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -824,6 +825,139 @@ NeedleShootInstance makeShootInstance(const vec3& origin, const vec3& dir, float
     return inst;
 }
 
+// Appends a lathe surface into a bulb prototype, tagging vertex uv=(partId, ridge) and tan=(localPos, coreY).
+void appendBulbLathe(prim::Geometry& dst, const std::vector<vec2>& pts, int segs, float partId, float coreY) {
+    const prim::Geometry l = makeLathe(pts, segs);
+    const uint32_t base = static_cast<uint32_t>(dst.verts.size());
+    dst.verts.reserve(dst.verts.size() + l.verts.size());
+    for (const auto& v : l.verts) {
+        gl::Vertex o = v;
+        o.uv = {partId, 0.5f};
+        o.tan = {v.pos.x, v.pos.y, v.pos.z, coreY};
+        dst.verts.push_back(o);
+    }
+    dst.idx.reserve(dst.idx.size() + l.idx.size());
+    for (uint32_t idx : l.idx) dst.idx.push_back(base + idx);
+}
+
+// Appends a vintage 10-petal scalloped translucent crystal floral reflector cup (watertight CCW outer + inner faces).
+void appendFloralReflectorCup(prim::Geometry& dst, float coreY) {
+    constexpr int kPetals = 10;
+    constexpr int kSegs = kPetals * 2;  // alternating petal peak & valley
+    struct RingSpec {
+        float rBase, rAmp, yBase, yAmp;
+    };
+    const RingSpec rings[4] = {
+        {0.20f, 0.00f, 0.00f, 0.00f},
+        {0.35f, 0.04f, 0.11f, 0.03f},
+        {0.52f, 0.07f, 0.25f, 0.06f},
+        {0.62f, 0.11f, 0.40f, 0.10f},
+    };
+    auto evalRing = [&](int ringIdx, int segIdx, float insetR, float insetY, float& ridgeOut) -> vec3 {
+        const float th = 2.0f * kPi * static_cast<float>(segIdx) / kSegs;
+        const float sc = 0.5f + 0.5f * std::cos(static_cast<float>(segIdx) * kPetals * (2.0f * kPi / kSegs));
+        ridgeOut = sc;
+        const auto& rs = rings[ringIdx];
+        const float r = std::max(0.14f, rs.rBase + rs.rAmp * sc - insetR);
+        const float y = rs.yBase + rs.yAmp * sc + insetY;
+        return {r * std::sin(th), y, r * std::cos(th)};
+    };
+
+    // Build a continuous 9-row closed profile: outer (0..3) -> rim -> inner (3..0) so CCW winding is outward everywhere.
+    struct RowCfg {
+        int ring;
+        float insetR, insetY;
+    };
+    const RowCfg rows[8] = {
+        {0, 0.0f, 0.0f},    {1, 0.0f, 0.0f},    {2, 0.0f, 0.0f},    {3, 0.0f, 0.0f},
+        {3, 0.035f, 0.02f}, {2, 0.035f, 0.02f}, {1, 0.030f, 0.02f}, {0, 0.015f, 0.02f},
+    };
+    const uint32_t base = static_cast<uint32_t>(dst.verts.size());
+    const uint32_t stride = static_cast<uint32_t>(kSegs + 1);
+    std::vector<vec3> grid(8 * stride);
+    std::vector<float> ridges(8 * stride);
+    for (int r = 0; r < 8; ++r) {
+        for (int i = 0; i <= kSegs; ++i) {
+            grid[r * stride + i] = evalRing(rows[r].ring, i, rows[r].insetR, rows[r].insetY, ridges[r * stride + i]);
+        }
+    }
+    for (int r = 0; r < 8; ++r) {
+        const int rPrev = std::max(0, r - 1);
+        const int rNext = std::min(7, r + 1);
+        for (int i = 0; i <= kSegs; ++i) {
+            const int iPrev = (i == 0) ? (kSegs - 1) : (i - 1);
+            const int iNext = (i == kSegs) ? 1 : (i + 1);
+            const vec3 p = grid[r * stride + i];
+            const vec3 tU = grid[r * stride + iNext] - grid[r * stride + iPrev];
+            const vec3 tV = grid[rNext * stride + i] - grid[rPrev * stride + i];
+            vec3 n = glm::cross(tU, tV);
+            const float nl = glm::length(n);
+            n = nl > 1e-5f ? n / nl : vec3(0, 1, 0);
+            dst.verts.push_back({p, n, {2.0f, ridges[r * stride + i]}, {p.x, p.y, p.z, coreY}});
+        }
+    }
+    for (int r = 0; r < 7; ++r) {
+        for (uint32_t i = 0; i < static_cast<uint32_t>(kSegs); ++i) {
+            const uint32_t a = base + static_cast<uint32_t>(r) * stride + i;
+            const uint32_t b = a + 1, c = a + stride, d = c + 1;
+            dst.idx.insert(dst.idx.end(), {a, b, d, a, d, c});
+        }
+    }
+}
+
+// Builds a physical 3D Christmas light bulb prototype (socket + glass envelope + optional floral reflector cup).
+prim::Geometry makeBulbProto(TreeBulbMesh kind) {
+    prim::Geometry g;
+    if (kind == TreeBulbMesh::ClassicMini || kind == TreeBulbMesh::FloralCrown) {
+        // Molded dark forest-green PVC socket with rounded upper rim shoulder (y in [-0.82, 0.02])
+        appendBulbLathe(g,
+                        {{0.0f, -0.82f}, {0.14f, -0.82f}, {0.165f, -0.22f}, {0.22f, -0.14f},
+                         {0.23f, -0.02f}, {0.175f, 0.02f}, {0.13f, 0.02f}},
+                        10, 0.0f, 0.30f);
+        // Tapered translucent glass mini-bulb with pinched top glass pip (y in [0.00, 1.08])
+        appendBulbLathe(g,
+                        {{0.135f, 0.00f}, {0.178f, 0.09f}, {0.186f, 0.36f}, {0.165f, 0.68f},
+                         {0.105f, 0.87f}, {0.048f, 0.94f}, {0.070f, 0.99f}, {0.055f, 1.05f}, {0.0f, 1.08f}},
+                        10, 1.0f, 0.30f);
+        if (kind == TreeBulbMesh::FloralCrown) appendFloralReflectorCup(g, 0.30f);
+    } else if (kind == TreeBulbMesh::ClusterLed) {
+        // Slim dark heat-shrink stalk collar + domed micro-LED emitter (Ref 1)
+        appendBulbLathe(g, {{0.0f, -0.58f}, {0.16f, -0.58f}, {0.175f, 0.02f}, {0.145f, 0.05f}}, 8, 0.0f, 0.28f);
+        appendBulbLathe(g,
+                        {{0.145f, 0.03f}, {0.195f, 0.16f}, {0.205f, 0.34f}, {0.165f, 0.50f},
+                         {0.095f, 0.59f}, {0.0f, 0.64f}},
+                        8, 1.0f, 0.28f);
+    } else {  // MicroDrop: compact crimp sleeve + bright teardrop LED bead on thin draping/fairy wire (Ref 2)
+        appendBulbLathe(g, {{0.0f, -0.28f}, {0.125f, -0.28f}, {0.145f, 0.02f}, {0.115f, 0.04f}}, 8, 0.0f, 0.30f);
+        appendBulbLathe(g,
+                        {{0.115f, 0.02f}, {0.195f, 0.15f}, {0.205f, 0.35f}, {0.155f, 0.54f},
+                         {0.075f, 0.66f}, {0.0f, 0.72f}},
+                        8, 1.0f, 0.30f);
+    }
+    return g;
+}
+
+BulbInstance makeBulbInstance(const vec3& collarPos, const vec3& dir, float scale, float roll, const vec3& srgbColor,
+                              float phase, float freq, float cascadeOrder, int channel, int section,
+                              bool seriesRedTip, bool parallelRedTip, float glowGain) {
+    const vec3 y = glm::normalize(dir);
+    const vec3 ref = std::abs(y.y) < 0.92f ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    const vec3 x0 = glm::normalize(glm::cross(ref, y));
+    const vec3 z0 = glm::cross(x0, y);
+    const float cr = std::cos(roll), sr = std::sin(roll);
+    const vec3 c0 = (x0 * cr + z0 * sr) * scale;
+    const vec3 c1 = y * scale;
+    const vec3 c2 = (-x0 * sr + z0 * cr) * scale;
+    const int packed = (channel & 3) | ((section & 3) << 2) | (seriesRedTip ? 16 : 0) | (parallelRedTip ? 32 : 0);
+    BulbInstance inst;
+    inst.row0 = {c0.x, c1.x, c2.x, collarPos.x};
+    inst.row1 = {c0.y, c1.y, c2.y, collarPos.y};
+    inst.row2 = {c0.z, c1.z, c2.z, collarPos.z};
+    inst.colorPhase = {srgbColor.r, srgbColor.g, srgbColor.b, phase};
+    inst.anim = {freq, cascadeOrder, static_cast<float>(packed), glowGain};
+    return inst;
+}
+
 }  // namespace
 
 const char* topperName(TreeTopper t) {
@@ -836,6 +970,166 @@ const char* lightStyleName(TreeLightStyle s) {
     static const char* kNames[] = {"string", "fairy", "cluster", "cascade"};
     const auto i = static_cast<size_t>(s);
     return i < 4 ? kNames[i] : "string";
+}
+
+const char* blinkPatternName(TreeBlinkPattern p) {
+    static const char* kNames[] = {"combination", "waves",        "sequential",      "slo-glo",
+                                   "chasing",     "slow fade",    "twinkle",         "steady",
+                                   "red-tip",     "red-tip rand", "thermal flasher", "marquee"};
+    const auto i = static_cast<size_t>(p);
+    return i < 12 ? kNames[i] : "combination";
+}
+
+bool parseBlinkPattern(const std::string& id, TreeBlinkPattern& out) {
+    if (id == "combination") { out = TreeBlinkPattern::Combination; return true; }
+    if (id == "waves") { out = TreeBlinkPattern::InWaves; return true; }
+    if (id == "sequential") { out = TreeBlinkPattern::Sequential; return true; }
+    if (id == "slo_glo") { out = TreeBlinkPattern::SloGlo; return true; }
+    if (id == "chasing") { out = TreeBlinkPattern::ChasingFlash; return true; }
+    if (id == "slow_fade") { out = TreeBlinkPattern::SlowFade; return true; }
+    if (id == "twinkle") { out = TreeBlinkPattern::TwinkleFlash; return true; }
+    if (id == "steady") { out = TreeBlinkPattern::SteadyOn; return true; }
+    if (id == "red_tip") { out = TreeBlinkPattern::RedTipSeries; return true; }
+    if (id == "red_tip_parallel") { out = TreeBlinkPattern::RedTipParallel; return true; }
+    if (id == "thermal_flasher") { out = TreeBlinkPattern::ThermalFlasher; return true; }
+    if (id == "marquee") { out = TreeBlinkPattern::MarqueeChaser; return true; }
+    return false;
+}
+
+namespace {
+float fractf(float x) { return x - std::floor(x); }
+float smoothstepf(float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+// Authentic incandescent filament thermal response: fast surge on contact close, warm amber exponential cool-down on break.
+float incandescentPulse(float cyc, float duty, float& warmthOut) {
+    if (cyc < duty) {
+        const float rise = smoothstepf(0.0f, 0.055f, cyc);
+        warmthOut = (1.0f - rise) * 0.55f;
+        return rise;
+    }
+    const float decay = std::exp(-(cyc - duty) * 14.0f);
+    warmthOut = std::clamp(decay * 1.45f, 0.0f, 1.0f);
+    return decay;
+}
+}  // namespace
+
+float evalTreeBlink(TreeBlinkPattern pat, float time, int channel, int section, float strandU, float phase, float freq,
+                    bool parallelFlasher, float* outWarmth) {
+    static constexpr TreeBlinkPattern kComboSeq[11] = {
+        TreeBlinkPattern::InWaves,        TreeBlinkPattern::SloGlo,        TreeBlinkPattern::Sequential,
+        TreeBlinkPattern::ChasingFlash,   TreeBlinkPattern::TwinkleFlash,  TreeBlinkPattern::RedTipSeries,
+        TreeBlinkPattern::MarqueeChaser,  TreeBlinkPattern::SlowFade,      TreeBlinkPattern::RedTipParallel,
+        TreeBlinkPattern::ThermalFlasher, TreeBlinkPattern::SteadyOn,
+    };
+    TreeBlinkPattern p = pat;
+    if (p == TreeBlinkPattern::Combination) {
+        const int idx = static_cast<int>(std::floor(std::max(0.0f, time) / 10.0f)) % 11;
+        p = kComboSeq[idx];
+    }
+    const int ch = channel & 3;
+    const int sec = section & 3;
+    float warmth = 0.0f;
+    float v = 1.0f;
+
+    switch (p) {
+    case TreeBlinkPattern::InWaves: {
+        const float w = 0.5f + 0.5f * std::sin(time * 2.6f - ch * 1.5707963f - strandU * 6.2831853f);
+        v = 0.08f + 0.92f * (w * w);
+        break;
+    }
+    case TreeBlinkPattern::Sequential: {
+        const float cyc = fractf(time * 0.28f) * 8.0f;
+        if (cyc < 4.0f) v = smoothstepf(static_cast<float>(ch) - 0.14f, static_cast<float>(ch) + 0.14f, cyc);
+        else v = 1.0f - smoothstepf(static_cast<float>(ch + 4) - 0.14f, static_cast<float>(ch + 4) + 0.14f, cyc);
+        v = 0.05f + 0.95f * v;
+        break;
+    }
+    case TreeBlinkPattern::SloGlo: {
+        const float w = 0.5f + 0.5f * std::sin(time * 1.5f + ((ch & 1) ? kPi : 0.0f));
+        v = 0.06f + 0.94f * (w * w);
+        break;
+    }
+    case TreeBlinkPattern::ChasingFlash: {
+        const float macro = fractf(time * 0.22f);
+        if (macro < 0.68f) {
+            const float step = time * 5.8f;
+            const int cur = static_cast<int>(std::floor(step)) & 3;
+            const int prev = (cur + 3) & 3;
+            const float f = fractf(step);
+            if (ch == cur) v = 1.0f;
+            else if (ch == prev) v = std::max(0.06f, std::exp(-f * 5.0f));
+            else v = 0.06f;
+        } else {
+            const int tog = static_cast<int>(std::floor(time * 7.5f)) & 1;
+            v = ((ch & 1) == tog) ? 1.0f : 0.08f;
+        }
+        break;
+    }
+    case TreeBlinkPattern::SlowFade: {
+        const float w = 0.5f + 0.5f * std::sin(time * 1.15f);
+        v = 0.04f + 0.96f * (w * w);
+        break;
+    }
+    case TreeBlinkPattern::TwinkleFlash: {
+        const float chBurst = std::pow(0.5f + 0.5f * std::sin(time * 4.8f + ch * 1.5707963f), 3.0f);
+        const float spark = std::pow(0.5f + 0.5f * std::sin(time * (freq * 1.85f) + phase), 4.0f);
+        v = 0.12f + 0.88f * std::max(chBurst * 0.72f, spark);
+        break;
+    }
+    case TreeBlinkPattern::SteadyOn:
+        v = 0.96f + 0.04f * std::sin(time * 1.2f + phase);
+        break;
+    case TreeBlinkPattern::RedTipSeries: {
+        static constexpr float kPeriods[4] = {1.93f, 2.37f, 2.79f, 3.17f};
+        static constexpr float kDuties[4] = {0.58f, 0.54f, 0.62f, 0.56f};
+        static constexpr float kOffsets[4] = {0.11f, 0.43f, 0.71f, 0.27f};
+        const float cyc = fractf(time / kPeriods[sec] + kOffsets[sec]);
+        v = incandescentPulse(cyc, kDuties[sec], warmth);
+        break;
+    }
+    case TreeBlinkPattern::RedTipParallel: {
+        if (!parallelFlasher) {
+            v = 0.95f + 0.05f * std::sin(time * 1.3f + phase);
+        } else {
+            // Unsynchronized organic thermal bimetallic period per red-tip bulb (1.2s..2.8s)
+            const float period = 1.25f + 0.42f * std::clamp(freq - 1.0f, 0.0f, 4.0f);
+            const float cyc = fractf(time / period + phase * (0.5f / kPi));
+            const float duty = 0.46f + 0.14f * std::sin(phase * 3.1f);
+            v = incandescentPulse(cyc, duty, warmth);
+        }
+        break;
+    }
+    case TreeBlinkPattern::ThermalFlasher: {
+        const float cyc = fractf(time / 1.65f);
+        v = incandescentPulse(cyc, 0.56f, warmth);
+        break;
+    }
+    case TreeBlinkPattern::MarqueeChaser: {
+        const int circ = ch % 3;
+        const float step = time * 3.8f;
+        const int active = static_cast<int>(std::floor(step)) % 3;
+        const int prev = (active + 2) % 3;
+        const float f = fractf(step);
+        if (circ == active) {
+            const float rise = smoothstepf(0.0f, 0.14f, f);
+            warmth = (1.0f - rise) * 0.45f;
+            v = 0.10f + 0.90f * rise;
+        } else if (circ == prev) {
+            const float tail = std::exp(-f * 4.5f);
+            warmth = std::clamp(tail * 1.2f, 0.0f, 1.0f);
+            v = 0.04f + 0.85f * tail;
+        } else {
+            v = 0.03f;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    if (outWarmth) *outWarmth = warmth;
+    return std::clamp(v, 0.0f, 1.0f);
 }
 
 float GeneratedTree::canopyRadiusAt(float y) const {
@@ -857,6 +1151,11 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
     else if (params.lightStyleName == "cluster") tree.lightStyle = TreeLightStyle::Cluster;
     else if (params.lightStyleName == "cascade") tree.lightStyle = TreeLightStyle::Cascade;
     else tree.lightStyle = static_cast<TreeLightStyle>(ri(rng, 0, static_cast<int>(TreeLightStyle::Count) - 1));
+
+    if (!parseBlinkPattern(params.blinkPatternName, tree.blinkPattern)) {
+        tree.blinkPattern =
+            static_cast<TreeBlinkPattern>(ri(rng, 0, static_cast<int>(TreeBlinkPattern::Count) - 1));
+    }
 
     // Roll one of 3 distinct silhouettes so every generated tree has its own posture.
     const int sil = ri(rng, 0, 2);
@@ -1439,57 +1738,292 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         return tree.theme.lightColors[idx % 4];
     };
 
-    if (tree.lightStyle == TreeLightStyle::String) {
-        const int n = hi ? 420 : 210;
-        const float lTurns = 9.0f;
-        for (int i = 0; i < n; ++i) {
-            const float t = 0.02f + 0.95f * static_cast<float>(i) / n;
-            const float a = t * lTurns * 2.0f * kPi;
-            const float r = radiusAtFrac(t) * rf(rng, 0.88f, 1.04f);
-            const float y = tree.baseY + 4.5f + t * (tree.height - 8.0f) - std::abs(std::sin(a * 2.5f)) * 1.4f;
-            tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, pickBulbColor(i), rf(rng, 1.05f, 1.45f),
-                                  rf(rng, 0.0f, 2.0f * kPi), rf(rng, 1.4f, 3.2f), 1.0f - t, (i % 5 == 0)});
+    if (!hi) {
+        // Raspberry Pi 5 path: lightweight billboard lights (unchanged for steady 30+ fps on VideoCore VII).
+        if (tree.lightStyle == TreeLightStyle::String) {
+            const int n = 210;
+            const float lTurns = 9.0f;
+            for (int i = 0; i < n; ++i) {
+                const float t = 0.02f + 0.95f * static_cast<float>(i) / n;
+                const float a = t * lTurns * 2.0f * kPi;
+                const float r = radiusAtFrac(t) * rf(rng, 0.88f, 1.04f);
+                const float y = tree.baseY + 4.5f + t * (tree.height - 8.0f) - std::abs(std::sin(a * 2.5f)) * 1.4f;
+                const uint8_t ch = static_cast<uint8_t>(i & 3);
+                const uint8_t sec = static_cast<uint8_t>(std::clamp(static_cast<int>(t * 4.0f), 0, 3));
+                tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, pickBulbColor(i), rf(rng, 1.05f, 1.45f),
+                                      rf(rng, 0.0f, 2.0f * kPi), rf(rng, 1.4f, 3.2f), 1.0f - t, (i % 5 == 0), ch, sec,
+                                      (i % 3 == 0)});
+            }
+        } else if (tree.lightStyle == TreeLightStyle::Fairy) {
+            const int n = 380;
+            for (int i = 0; i < n; ++i) {
+                const float t = std::pow(rf(rng, 0.0f, 1.0f), 0.78f);
+                const float y = tree.baseY + 4.0f + t * (tree.height - 6.0f);
+                const float r = radiusAtFrac(t) * rf(rng, 0.42f, 1.02f);
+                const float a = rf(rng, 0.0f, 2.0f * kPi);
+                const vec3 c = glm::mix(hexColor(0xffe4aa), pickBulbColor(i), 0.25f);
+                const uint8_t ch = static_cast<uint8_t>(i & 3);
+                const uint8_t sec = static_cast<uint8_t>(std::clamp(static_cast<int>(t * 4.0f), 0, 3));
+                tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, c, rf(rng, 0.52f, 0.88f),
+                                      rf(rng, 0.0f, 2.0f * kPi), rf(rng, 2.4f, 5.5f), 1.0f - t, (i % 6 == 0), ch, sec,
+                                      (i % 3 == 0)});
+            }
+        } else if (tree.lightStyle == TreeLightStyle::Cluster) {
+            const int n = 320;
+            const float lTurns = 7.5f;
+            for (int i = 0; i < n; ++i) {
+                const float t = 0.03f + 0.93f * static_cast<float>(i) / n;
+                const float a = t * lTurns * 2.0f * kPi;
+                const float r = radiusAtFrac(t) * 0.92f;
+                const float y = tree.baseY + 5.0f + t * (tree.height - 9.0f);
+                const vec3 jitter(rf(rng, -1.6f, 1.6f), rf(rng, -1.4f, 1.4f), rf(rng, -1.6f, 1.6f));
+                const uint8_t ch = static_cast<uint8_t>(i & 3);
+                const uint8_t sec = static_cast<uint8_t>(std::clamp(static_cast<int>(t * 4.0f), 0, 3));
+                tree.bulbs.push_back({vec3(std::cos(a) * r, y, std::sin(a) * r) + jitter, pickBulbColor(i),
+                                      rf(rng, 0.78f, 1.22f), rf(rng, 0.0f, 2.0f * kPi), rf(rng, 1.8f, 4.2f), 1.0f - t,
+                                      (i % 4 == 0), ch, sec, (i % 3 == 0)});
+            }
+        } else {
+            const int strands = 13;
+            const int perStrand = 20;
+            for (int s = 0; s < strands; ++s) {
+                const float baseA = (2.0f * kPi * s / strands) + rf(rng, -0.06f, 0.06f);
+                const float twist = rf(rng, -0.25f, 0.25f);
+                for (int k = 0; k < perStrand; ++k) {
+                    const float u = static_cast<float>(k) / static_cast<float>(perStrand - 1);
+                    const float f = 1.0f - u;
+                    const float y = tree.baseY + 4.5f + f * (tree.height - 6.0f);
+                    const float r = radiusAtFrac(f) * (1.03f + 0.05f * std::sin(u * kPi));
+                    const float a = baseA + twist * u;
+                    const uint8_t ch = static_cast<uint8_t>((s + k) & 3);
+                    const uint8_t sec = static_cast<uint8_t>(s & 3);
+                    tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, pickBulbColor(s + (k / 4)),
+                                          rf(rng, 0.70f, 1.12f), s * 0.45f, 3.0f, u, (k % 5 == 0), ch, sec,
+                                          ((s + k) % 3 == 0)});
+                }
+            }
         }
-    } else if (tree.lightStyle == TreeLightStyle::Fairy) {
-        // Hundreds of pinpoint warm micro-wire LEDs woven deep inside and across the canopy
-        const int n = hi ? 920 : 380;
-        for (int i = 0; i < n; ++i) {
-            const float t = std::pow(rf(rng, 0.0f, 1.0f), 0.78f);
-            const float y = tree.baseY + 4.0f + t * (tree.height - 6.0f);
-            const float r = radiusAtFrac(t) * rf(rng, 0.42f, 1.02f);
-            const float a = rf(rng, 0.0f, 2.0f * kPi);
-            const vec3 c = glm::mix(hexColor(0xffe4aa), pickBulbColor(i), 0.25f);
-            tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, c, rf(rng, 0.52f, 0.88f),
-                                  rf(rng, 0.0f, 2.0f * kPi), rf(rng, 2.4f, 5.5f), 1.0f - t, (i % 6 == 0)});
-        }
-    } else if (tree.lightStyle == TreeLightStyle::Cluster) {
-        // Dense shimmering garlands of tightly packed bulbs hugging branches
-        const int n = hi ? 720 : 320;
-        const float lTurns = 7.5f;
-        for (int i = 0; i < n; ++i) {
-            const float t = 0.03f + 0.93f * static_cast<float>(i) / n;
-            const float a = t * lTurns * 2.0f * kPi;
-            const float r = radiusAtFrac(t) * 0.92f;
-            const float y = tree.baseY + 5.0f + t * (tree.height - 9.0f);
-            const vec3 jitter(rf(rng, -1.6f, 1.6f), rf(rng, -1.4f, 1.4f), rf(rng, -1.6f, 1.6f));
-            tree.bulbs.push_back({vec3(std::cos(a) * r, y, std::sin(a) * r) + jitter, pickBulbColor(i),
-                                  rf(rng, 0.78f, 1.22f), rf(rng, 0.0f, 2.0f * kPi), rf(rng, 1.8f, 4.2f), 1.0f - t,
-                                  (i % 4 == 0)});
-        }
-    } else {  // Cascade: weeping-willow & icicle strands draping vertically from the topper!
-        const int strands = hi ? 22 : 13;
-        const int perStrand = hi ? 34 : 20;
-        for (int s = 0; s < strands; ++s) {
-            const float baseA = (2.0f * kPi * s / strands) + rf(rng, -0.06f, 0.06f);
-            const float twist = rf(rng, -0.25f, 0.25f);
-            for (int k = 0; k < perStrand; ++k) {
-                const float u = static_cast<float>(k) / static_cast<float>(perStrand - 1);  // 0 top -> 1 bottom
-                const float f = 1.0f - u;
-                const float y = tree.baseY + 4.5f + f * (tree.height - 6.0f);
-                const float r = radiusAtFrac(f) * (1.03f + 0.05f * std::sin(u * kPi));
-                const float a = baseA + twist * u;
-                tree.bulbs.push_back({{std::cos(a) * r, y, std::sin(a) * r}, pickBulbColor(s + (k / 4)),
-                                      rf(rng, 0.70f, 1.12f), s * 0.45f, 3.0f, u, (k % 5 == 0)});
+    } else {
+        // Desktop path: physical 3D glass bulbs, dark PVC sockets, vintage floral reflector cups,
+        // and insulated / braided / draping / micro-wire cables matching real tree light strands.
+        const MatProps wireDark{hexColor(0x132216), 0.42f, 0.05f, 0.0f};
+        const MatProps wireMicro{tree.theme.metal, 0.22f, 0.90f, 0.0f};
+        bool sectionHasRedTip[4] = {false, false, false, false};
+        auto claimSeriesRedTip = [&](int sec, int idxInSec) {
+            if (sec >= 0 && sec < 4 && !sectionHasRedTip[sec] && idxInSec >= 6) {
+                sectionHasRedTip[sec] = true;
+                return true;
+            }
+            return false;
+        };
+
+        if (tree.lightStyle == TreeLightStyle::String) {
+            bool floral = rf(rng, 0.0f, 1.0f) < 0.50f;
+            if (const char* envB = std::getenv("IT_TREE_BULB_STYLE"); envB && *envB) {
+                if (std::string(envB) == "floral") floral = true;
+                else if (std::string(envB) == "mini") floral = false;
+            }
+            tree.bulbMeshKind = floral ? TreeBulbMesh::FloralCrown : TreeBulbMesh::ClassicMini;
+            tree.bulbProto = makeBulbProto(tree.bulbMeshKind);
+
+            const int n = 420;
+            const float lTurns = 9.0f;
+            std::vector<vec3> wirePts;
+            std::vector<float> wireRads;
+            wirePts.reserve(static_cast<size_t>(n));
+            wireRads.reserve(static_cast<size_t>(n));
+            tree.bulbInstances.reserve(static_cast<size_t>(n));
+            const float radBase = useNeedles ? 1.005f : 0.965f;
+            for (int i = 0; i < n; ++i) {
+                const float t = 0.02f + 0.95f * static_cast<float>(i) / static_cast<float>(n - 1);
+                const float a = t * lTurns * 2.0f * kPi;
+                const float r = radiusAtFrac(t) * (radBase + 0.032f * std::sin(a * 3.0f + t * 11.0f));
+                const float sag = 0.5f * (1.0f - std::cos(a * 5.0f)) * 1.15f;
+                const float y = tree.baseY + 4.8f + t * (tree.height - 8.4f) - sag;
+                const vec3 p(std::cos(a) * r, y, std::sin(a) * r);
+                wirePts.push_back(p);
+                wireRads.push_back(0.078f);
+
+                const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
+                const vec3 tangDir(-outDir.z, 0.0f, outDir.x);
+                const vec3 bulbDir = glm::normalize(outDir * rf(rng, 0.62f, 0.95f) + vec3(0, rf(rng, 0.25f, 0.72f), 0) +
+                                                    tangDir * rf(rng, -0.35f, 0.35f));
+                const float sc = (floral ? rf(rng, 0.78f, 1.00f) : rf(rng, 0.76f, 0.96f)) * (1.0f - t * 0.24f);
+                // Seat socket bottom (local y = -0.82) snugly onto the spiral wire.
+                const vec3 collarPos = p + bulbDir * (0.76f * sc);
+                const vec3 col = pickBulbColor(i);
+                const float phase = rf(rng, 0.0f, 2.0f * kPi);
+                const float freq = rf(rng, 1.4f, 3.2f);
+                const int ch = i & 3;
+                const int sec = std::clamp(static_cast<int>(t * 4.0f), 0, 3);
+                const bool sRed = claimSeriesRedTip(sec, i % (n / 4));
+                const bool pRed = (i % 3 == 0);
+                tree.bulbInstances.push_back(makeBulbInstance(collarPos, bulbDir, sc, rf(rng, 0.0f, 2.0f * kPi), col,
+                                                              phase, freq, 1.0f - t, ch, sec, sRed, pRed, 1.0f));
+                const vec3 filPos = collarPos + bulbDir * (0.34f * sc);
+                tree.bulbs.push_back({filPos, col, rf(rng, 0.92f, 1.24f) * (1.0f - t * 0.18f), phase, freq, 1.0f - t,
+                                      (i % 5 == 0), static_cast<uint8_t>(ch), static_cast<uint8_t>(sec), pRed});
+            }
+            addContinuousTube(tree.ornaments, wirePts, wireRads, 5, wireDark);
+        } else if (tree.lightStyle == TreeLightStyle::Cluster) {
+            // Twisted twin dark-green core cables with radial angled stalks tipped with glowing micro-LEDs (Ref 1).
+            tree.bulbMeshKind = TreeBulbMesh::ClusterLed;
+            tree.bulbProto = makeBulbProto(tree.bulbMeshKind);
+
+            const int n = 720;
+            const float lTurns = 7.5f;
+            const int cableSteps = 320;
+            std::vector<vec3> strandA, strandB;
+            std::vector<float> radA, radB;
+            strandA.reserve(cableSteps + 1);
+            strandB.reserve(cableSteps + 1);
+            radA.reserve(cableSteps + 1);
+            radB.reserve(cableSteps + 1);
+            auto cablePt = [&](float t) {
+                const float a = t * lTurns * 2.0f * kPi;
+                const float r = radiusAtFrac(t) * (useNeedles ? 0.96f : 0.92f);
+                const float sag = 0.5f * (1.0f - std::cos(a * 4.0f)) * 0.95f;
+                const float y = tree.baseY + 5.0f + t * (tree.height - 9.0f) - sag;
+                return vec3(std::cos(a) * r, y, std::sin(a) * r);
+            };
+            for (int i = 0; i <= cableSteps; ++i) {
+                const float t = 0.03f + 0.93f * static_cast<float>(i) / static_cast<float>(cableSteps);
+                const vec3 c = cablePt(t);
+                const vec3 outDir = glm::normalize(vec3(c.x, 0.0f, c.z));
+                const float twA = static_cast<float>(i) * 0.85f;
+                const vec3 off = outDir * (std::cos(twA) * 0.085f) + vec3(0.0f, std::sin(twA) * 0.085f, 0.0f);
+                strandA.push_back(c + off);
+                strandB.push_back(c - off);
+                radA.push_back(0.095f);
+                radB.push_back(0.090f);
+            }
+            addContinuousTube(tree.ornaments, strandA, radA, 5, wireDark);
+            addContinuousTube(tree.ornaments, strandB, radB, 5, wireDark);
+
+            tree.bulbInstances.reserve(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                const float t = 0.03f + 0.93f * static_cast<float>(i) / static_cast<float>(n - 1);
+                const vec3 c = cablePt(t);
+                const vec3 cNext = cablePt(std::min(0.97f, t + 0.002f));
+                const vec3 tang = glm::normalize(cNext - c);
+                const vec3 outDir = glm::normalize(vec3(c.x, 0.0f, c.z));
+                const vec3 upOrtho = glm::normalize(glm::cross(tang, outDir));
+                // Fan stalks radially around the twisted core cable (biased slightly outward so bulbs show clearly)
+                const float fanA = static_cast<float>(i) * 2.39996f + rf(rng, -0.25f, 0.25f);
+                const vec3 stalkDir = glm::normalize(outDir * (0.55f + 0.65f * std::cos(fanA)) +
+                                                     upOrtho * std::sin(fanA) + tang * rf(rng, -0.38f, 0.38f));
+                const float stalkLen = rf(rng, 0.72f, 1.48f) * (1.0f - t * 0.22f);
+                const vec3 tipBase = c + stalkDir * stalkLen;
+                stamp(tree.ornaments, shapes().cyl8, segmentTransform(c, tipBase, 0.056f), wireDark);
+
+                const float sc = rf(rng, 0.68f, 0.92f) * (1.0f - t * 0.20f);
+                const vec3 collarPos = tipBase + stalkDir * (0.28f * sc);
+                const vec3 col = pickBulbColor(i);
+                const float phase = rf(rng, 0.0f, 2.0f * kPi);
+                const float freq = rf(rng, 1.8f, 4.2f);
+                const int ch = i & 3;
+                const int sec = std::clamp(static_cast<int>(t * 4.0f), 0, 3);
+                const bool sRed = claimSeriesRedTip(sec, i % (n / 4));
+                const bool pRed = (i % 3 == 0);
+                tree.bulbInstances.push_back(makeBulbInstance(collarPos, stalkDir, sc, rf(rng, 0.0f, 2.0f * kPi), col,
+                                                              phase, freq, 1.0f - t, ch, sec, sRed, pRed, 1.08f));
+                const vec3 filPos = collarPos + stalkDir * (0.30f * sc);
+                tree.bulbs.push_back({filPos, col, rf(rng, 0.68f, 1.02f), phase, freq, 1.0f - t, (i % 4 == 0),
+                                      static_cast<uint8_t>(ch), static_cast<uint8_t>(sec), pRed});
+            }
+        } else if (tree.lightStyle == TreeLightStyle::Cascade) {
+            // 22 delicate vertical dark wires draping from the crown down the outer silhouette (Ref 2).
+            tree.bulbMeshKind = TreeBulbMesh::MicroDrop;
+            tree.bulbProto = makeBulbProto(tree.bulbMeshKind);
+
+            const int strands = 22;
+            const int perStrand = 34;
+            tree.bulbInstances.reserve(static_cast<size_t>(strands * perStrand));
+            for (int s = 0; s < strands; ++s) {
+                const float baseA = (2.0f * kPi * s / strands) + rf(rng, -0.05f, 0.05f);
+                const float twist = rf(rng, -0.22f, 0.22f);
+                std::vector<vec3> pts;
+                std::vector<float> rads;
+                pts.reserve(static_cast<size_t>(perStrand + 1));
+                rads.reserve(static_cast<size_t>(perStrand + 1));
+                pts.push_back({std::cos(baseA) * 1.4f, topY - 1.5f, std::sin(baseA) * 1.4f});
+                rads.push_back(0.052f);
+                for (int k = 0; k < perStrand; ++k) {
+                    const float u = static_cast<float>(k) / static_cast<float>(perStrand - 1);
+                    const float f = 1.0f - u;
+                    const float y = tree.baseY + 4.5f + f * (tree.height - 6.0f);
+                    const float r = radiusAtFrac(f) * ((useNeedles ? 1.055f : 1.03f) + 0.045f * std::sin(u * kPi));
+                    const float a = baseA + twist * u;
+                    const vec3 p(std::cos(a) * r, y, std::sin(a) * r);
+                    pts.push_back(p);
+                    rads.push_back(0.052f);
+
+                    const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
+                    const vec3 tangDir(-outDir.z, 0.0f, outDir.x);
+                    const vec3 bulbDir = glm::normalize(outDir * 0.85f + vec3(0, -0.32f, 0) +
+                                                        tangDir * ((k & 1) ? 0.35f : -0.35f));
+                    const float sc = rf(rng, 0.62f, 0.84f);
+                    const vec3 collarPos = p + bulbDir * (0.24f * sc);
+                    const vec3 col = pickBulbColor(s + (k / 4));
+                    const float phase = s * 0.45f;
+                    const int ch = (s + k) & 3;
+                    const int sec = s & 3;
+                    const bool sRed = claimSeriesRedTip(sec, k);
+                    const bool pRed = ((s + k) % 3 == 0);
+                    tree.bulbInstances.push_back(makeBulbInstance(collarPos, bulbDir, sc, rf(rng, 0.0f, 2.0f * kPi),
+                                                                  col, phase, 3.0f, u, ch, sec, sRed, pRed, 1.12f));
+                    const vec3 filPos = collarPos + bulbDir * (0.34f * sc);
+                    tree.bulbs.push_back({filPos, col, rf(rng, 0.64f, 0.96f), phase, 3.0f, u, (k % 5 == 0),
+                                          static_cast<uint8_t>(ch), static_cast<uint8_t>(sec), pRed});
+                }
+                addContinuousTube(tree.ornaments, pts, rads, 4, wireDark);
+            }
+        } else {
+            // Fairy: 10 gleaming metallic micro-wire strands weaving organically deep inside & across the canopy.
+            tree.bulbMeshKind = TreeBulbMesh::MicroDrop;
+            tree.bulbProto = makeBulbProto(tree.bulbMeshKind);
+
+            const int strands = 10;
+            const int perStrand = 92;
+            tree.bulbInstances.reserve(static_cast<size_t>(strands * perStrand));
+            for (int s = 0; s < strands; ++s) {
+                const float startA = 2.0f * kPi * s / strands + rf(rng, -0.2f, 0.2f);
+                const float turnsS = rf(rng, 1.6f, 2.6f) * ((s & 1) ? 1.0f : -1.0f);
+                const float radDepth = glm::mix(0.62f, useNeedles ? 1.01f : 0.98f, static_cast<float>(s % 4) / 3.0f);
+                std::vector<vec3> pts;
+                std::vector<float> rads;
+                pts.reserve(static_cast<size_t>(perStrand));
+                rads.reserve(static_cast<size_t>(perStrand));
+                for (int k = 0; k < perStrand; ++k) {
+                    const float u = static_cast<float>(k) / static_cast<float>(perStrand - 1);
+                    const float t = 0.03f + 0.93f * std::pow(u, 0.86f);
+                    const float a = startA + turnsS * u * 2.0f * kPi;
+                    const float wobble = 1.0f + 0.08f * std::sin(u * 19.0f + s * 1.7f);
+                    const float r = radiusAtFrac(t) * radDepth * wobble;
+                    const float y = tree.baseY + 4.4f + t * (tree.height - 7.0f) + std::sin(u * 14.0f + s) * 0.9f;
+                    const vec3 p(std::cos(a) * r, y, std::sin(a) * r);
+                    pts.push_back(p);
+                    rads.push_back(0.036f);
+
+                    const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
+                    const vec3 bulbDir = glm::normalize(outDir + vec3(rf(rng, -0.45f, 0.45f), rf(rng, -0.35f, 0.55f),
+                                                                      rf(rng, -0.45f, 0.45f)));
+                    const float sc = rf(rng, 0.48f, 0.68f);
+                    const vec3 collarPos = p + bulbDir * (0.20f * sc);
+                    const vec3 col = glm::mix(hexColor(0xffe4aa), pickBulbColor(s * perStrand + k), 0.25f);
+                    const float phase = rf(rng, 0.0f, 2.0f * kPi);
+                    const float freq = rf(rng, 2.4f, 5.5f);
+                    const int ch = (s + k) & 3;
+                    const int sec = std::clamp(static_cast<int>(t * 4.0f), 0, 3);
+                    const bool sRed = claimSeriesRedTip(sec, k);
+                    const bool pRed = ((s + k) % 3 == 0);
+                    tree.bulbInstances.push_back(makeBulbInstance(collarPos, bulbDir, sc, rf(rng, 0.0f, 2.0f * kPi),
+                                                                  col, phase, freq, 1.0f - t, ch, sec, sRed, pRed, 1.15f));
+                    const vec3 filPos = collarPos + bulbDir * (0.32f * sc);
+                    tree.bulbs.push_back({filPos, col, rf(rng, 0.48f, 0.78f), phase, freq, 1.0f - t, (k % 6 == 0),
+                                          static_cast<uint8_t>(ch), static_cast<uint8_t>(sec), pRed});
+                }
+                addContinuousTube(tree.ornaments, pts, rads, 4, wireMicro);
             }
         }
     }

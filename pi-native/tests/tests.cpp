@@ -632,7 +632,7 @@ static void testChristmasTreeGen() {
         CHECK(std::isfinite(v.pos.x) && std::isfinite(v.pos.y) && std::isfinite(v.pos.z) &&
               std::isfinite(v.nrm.x) && std::isfinite(v.nrm.y) && std::isfinite(v.nrm.z));
 
-    // 3. Every explicit light style generates bulbs cleanly.
+    // 3. Every explicit light style generates bulbs cleanly (Pi keeps billboard-only lights; desktop adds 3D physical bulbs).
     for (const char* ls : {"string", "fairy", "cluster", "cascade"}) {
         TreeGenParams lp;
         lp.lightStyleName = ls;
@@ -641,6 +641,20 @@ static void testChristmasTreeGen() {
         const GeneratedTree t = generateChristmasTree(lp, r);
         CHECK(!t.bulbs.empty());
         CHECK(t.needleShoots.empty());
+        CHECK(t.bulbInstances.empty());
+
+        TreeGenParams dp;
+        dp.lightStyleName = ls;
+        dp.highDetail = true;
+        dp.needleDetail = 2;
+        std::mt19937 r2(101);
+        const GeneratedTree td = generateChristmasTree(dp, r2);
+        CHECK(!td.bulbs.empty());
+        CHECK(!td.bulbProto.verts.empty() && !td.bulbProto.idx.empty());
+        CHECK(td.bulbInstances.size() == td.bulbs.size());
+        for (const auto& v : td.bulbProto.verts)
+            CHECK(std::isfinite(v.pos.x) && std::isfinite(v.pos.y) && std::isfinite(v.pos.z) &&
+                  std::isfinite(v.nrm.x) && std::isfinite(v.nrm.y) && std::isfinite(v.nrm.z));
     }
 
     // 4. Instanced 3D pine needles scale across medium / high / ultra detail levels.
@@ -713,6 +727,36 @@ static void testChristmasTreeGen() {
                 }
             }
         }
+    }
+
+    // 7. Modern & retro blink pattern evaluation + Config round-trip.
+    for (int pi = 0; pi < static_cast<int>(TreeBlinkPattern::Count); ++pi) {
+        const auto pat = static_cast<TreeBlinkPattern>(pi);
+        CHECK(blinkPatternName(pat)[0] != '\0');
+        for (int step = 0; step < 30; ++step) {
+            float warmth = -1.0f;
+            const float v = evalTreeBlink(pat, step * 0.45f, step & 3, (step / 4) & 3, (step % 10) * 0.1f, 0.7f, 2.4f,
+                                          (step % 3) == 0, &warmth);
+            CHECK(std::isfinite(v) && v >= 0.0f && v <= 1.0f);
+            CHECK(std::isfinite(warmth) && warmth >= 0.0f && warmth <= 1.0f);
+        }
+    }
+    // Plug-in thermal flasher hits both bright ON and dark OFF states with warm decay.
+    float wOn = 0.0f, wOff = 0.0f;
+    CHECK(evalTreeBlink(TreeBlinkPattern::ThermalFlasher, 0.40f, 0, 0, 0.0f, 0.0f, 2.0f, false, &wOn) > 0.95f);
+    CHECK(evalTreeBlink(TreeBlinkPattern::ThermalFlasher, 1.45f, 0, 0, 0.0f, 0.0f, 2.0f, false, &wOff) < 0.05f);
+    // Steady On stays constantly bright.
+    CHECK(evalTreeBlink(TreeBlinkPattern::SteadyOn, 12.3f, 2, 1, 0.5f, 1.1f, 2.0f, false) > 0.90f);
+    // Config round-trip for treeBlinkPattern.
+    {
+        Config c;
+        c.apply(json::parse(R"({"version": 2.2, "globals": {"pi": {"treeBlinkPattern": "red_tip"}}})"));
+        c.clampToPlatform();
+        CHECK(c.globals.pi.treeBlinkPattern == "red_tip");
+        Config cBad;
+        cBad.apply(json::parse(R"({"version": 2.2, "globals": {"pi": {"treeBlinkPattern": "invalid"}}})"));
+        cBad.clampToPlatform();
+        CHECK(cBad.globals.pi.treeBlinkPattern == "random");
     }
 }
 

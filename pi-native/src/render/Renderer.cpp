@@ -39,6 +39,7 @@ bool Renderer::init() {
     ok &= prop.build("prop", shaders::kPropVS, shaders::kPropFS);
     ok &= tree.build("tree", shaders::kTreeVS, shaders::kTreeFS);
     ok &= treeNeedle.build("treeNeedle", shaders::kTreeNeedleVS, shaders::kTreeNeedleFS);
+    ok &= treeBulb.build("treeBulb", shaders::kTreeBulbVS, shaders::kTreeBulbFS);
     ok &= particle.build("particle", shaders::kParticleVS, shaders::kParticleFS);
     ok &= volumetric.build("volumetric", shaders::kVolumetricVS, shaders::kVolumetricFS);
     ok &= post.build("post", shaders::kPostVS, shaders::kPostFS);
@@ -54,6 +55,7 @@ bool Renderer::init() {
     prop.bindBlock("LightBlock", 0);
     tree.bindBlock("LightBlock", 0);
     treeNeedle.bindBlock("LightBlock", 0);
+    treeBulb.bindBlock("LightBlock", 0);
 
     present.use();
     present.set("uTex", 0);

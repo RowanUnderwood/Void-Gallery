@@ -18,6 +18,22 @@ namespace it {
 
 enum class TreeTopper : uint8_t { Star, Snowflake, SpireFinial, RibbonStar, Count };
 enum class TreeLightStyle : uint8_t { String, Fairy, Cluster, Cascade, Count };
+enum class TreeBulbMesh : uint8_t { ClassicMini, FloralCrown, ClusterLed, MicroDrop };
+enum class TreeBlinkPattern : uint8_t {
+    Combination,      // 0: cycles through all modern & retro patterns automatically
+    InWaves,          // 1: staggered rolling wave along channels & wire
+    Sequential,       // 2: channels build up 1->4 then step off cleanly
+    SloGlo,           // 3: alternating channels smoothly cross-fade
+    ChasingFlash,     // 4: rapid 4-channel marching chase + alternating flash bursts
+    SlowFade,         // 5: entire strand dims to darkness and swells in unison
+    TwinkleFlash,     // 6: sparkling alternating bursts & individual star shimmer
+    SteadyOn,         // 7: constant warm illumination
+    RedTipSeries,     // 8: retro red-tipped bimetallic flasher blinking 4 series sections
+    RedTipParallel,   // 9: retro parallel-wired red-tip flasher bulbs blinking organically out of sync
+    ThermalFlasher,   // 10: retro inline wall-plug thermal switch blinking entire tree in unison
+    MarqueeChaser,    // 11: retro 3-circuit motorized rotary marquee chaser with filament persistence
+    Count
+};
 
 struct TreeTheme {
     std::string name;
@@ -65,8 +81,11 @@ struct TreeLightBulb {
     float size = 0.9f;
     float phase = 0.0f;
     float freq = 2.0f;
-    float cascadeOrder = 0.0f;  // 0..1 top-to-bottom for cascade/chase animations
+    float cascadeOrder = 0.0f;  // 0..1 top-to-bottom / along wire
     bool starFlare = false;
+    uint8_t channel = 0;        // 0..3 controller / marquee circuit
+    uint8_t section = 0;        // 0..3 series-wired bimetallic section
+    bool parallelFlasher = false;  // true for red-tipped bulbs in parallel-flasher mode
 };
 
 struct TreeClusterLight {
@@ -91,9 +110,19 @@ struct NeedleShootInstance {
     glm::vec4 style{0.5f, 0.0f, 0.5f, 0.5f};  // x: branchFrac, y: snowFlock, z: shootSeed, w: tierFrac
 };
 
+// One hardware-instanced 3D physical light bulb on a wire (80 bytes, divisor 1, desktop only).
+struct BulbInstance {
+    glm::vec4 row0{1, 0, 0, 0};        // affine 3x4 world transform rows (uniform scale * rot + socket-collar origin)
+    glm::vec4 row1{0, 1, 0, 0};
+    glm::vec4 row2{0, 0, 1, 0};
+    glm::vec4 colorPhase{1, 0.85f, 0.55f, 0};  // rgb: sRGB bulb tint, w: twinkle phase
+    glm::vec4 anim{2.0f, 0.0f, 0.0f, 1.0f};    // x: twinkle freq, y: cascadeOrder, z: styleCode (0..3), w: glowGain
+};
+
 struct TreeGenParams {
     std::string themeName = "random";
     std::string lightStyleName = "random";
+    std::string blinkPatternName = "random";
     glm::vec3 adaptiveAccentSrgb{0.85f, 0.65f, 0.35f};
     float ornamentDensity = 1.0f;
     int targetPhotos = 56;
@@ -106,6 +135,7 @@ struct GeneratedTree {
     TreeTheme theme;
     TreeTopper topper = TreeTopper::Star;
     TreeLightStyle lightStyle = TreeLightStyle::String;
+    TreeBlinkPattern blinkPattern = TreeBlinkPattern::Combination;
     std::string silhouetteName;
 
     float baseY = -42.0f;
@@ -123,6 +153,10 @@ struct GeneratedTree {
     std::vector<NeedleShootInstance> needleShoots;
     size_t needlesPerShoot = 0;
 
+    TreeBulbMesh bulbMeshKind = TreeBulbMesh::ClassicMini;
+    prim::Geometry bulbProto;                   // physical 3D socket + glass bulb (+ floral reflector cup)
+    std::vector<BulbInstance> bulbInstances;    // desktop-only hardware-instanced bulbs (empty on Pi 5)
+
     std::vector<TreePresent> presents;
     std::vector<TreePhotoSlot> photoSlots;
     std::vector<TreeLightBulb> bulbs;
@@ -137,5 +171,12 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
 
 const char* topperName(TreeTopper t);
 const char* lightStyleName(TreeLightStyle s);
+const char* blinkPatternName(TreeBlinkPattern p);
+bool parseBlinkPattern(const std::string& id, TreeBlinkPattern& out);
+
+// Evaluates modern & retro light blink brightness (0..1) and retro incandescent cool-down warmth (0..1).
+// Matches the GLSL implementation in kTreeBulbFS so 3D bulbs, halos, Pi billboards, and cluster lights stay in sync.
+float evalTreeBlink(TreeBlinkPattern pat, float time, int channel, int section, float strandU, float phase, float freq,
+                    bool parallelFlasher, float* outWarmth = nullptr);
 
 }  // namespace it

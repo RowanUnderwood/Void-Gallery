@@ -52,6 +52,7 @@ struct Renderer {
     gl::Shader prop;       // light models (fx)
     gl::Shader tree;       // Christmas tree foliage, metallic/glitter/glass ornaments, topper
     gl::Shader treeNeedle; // instanced 3D pine needle shoots (desktop)
+    gl::Shader treeBulb;   // instanced 3D physical Christmas light bulbs & sockets (desktop)
     gl::Shader particle;   // fx particles
     gl::Shader volumetric; // Fresnel-faded spotlight cones
     gl::Shader post;       // HDR resolve + bloom + DoF + tone map + dither + crossfade/warp

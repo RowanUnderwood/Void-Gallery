@@ -97,6 +97,7 @@ void readPi(const json& j, PiSettings& p) {
     readField(j, "treeRegenInterval", p.treeRegenInterval);
     readField(j, "treeTheme", p.treeTheme);
     readField(j, "treeLightStyle", p.treeLightStyle);
+    readField(j, "treeBlinkPattern", p.treeBlinkPattern);
     readField(j, "treeOrnamentDensity", p.treeOrnamentDensity);
     readField(j, "treeNeedles", p.treeNeedles);
     readField(j, "showNowPlaying", p.showNowPlaying);
@@ -164,6 +165,7 @@ void writePi(json& j, const PiSettings& p) {
     j["treeRegenInterval"] = p.treeRegenInterval;
     j["treeTheme"] = p.treeTheme;
     j["treeLightStyle"] = p.treeLightStyle;
+    j["treeBlinkPattern"] = p.treeBlinkPattern;
     j["treeOrnamentDensity"] = p.treeOrnamentDensity;
     j["treeNeedles"] = p.treeNeedles;
     j["showNowPlaying"] = p.showNowPlaying;
@@ -615,6 +617,12 @@ void Config::clampToPlatform() {
     if (pi.treeLightStyle != "random" && pi.treeLightStyle != "string" && pi.treeLightStyle != "fairy" &&
         pi.treeLightStyle != "cluster" && pi.treeLightStyle != "cascade")
         pi.treeLightStyle = "random";
+    if (pi.treeBlinkPattern != "random" && pi.treeBlinkPattern != "combination" && pi.treeBlinkPattern != "waves" &&
+        pi.treeBlinkPattern != "sequential" && pi.treeBlinkPattern != "slo_glo" && pi.treeBlinkPattern != "chasing" &&
+        pi.treeBlinkPattern != "slow_fade" && pi.treeBlinkPattern != "twinkle" && pi.treeBlinkPattern != "steady" &&
+        pi.treeBlinkPattern != "red_tip" && pi.treeBlinkPattern != "red_tip_parallel" &&
+        pi.treeBlinkPattern != "thermal_flasher" && pi.treeBlinkPattern != "marquee")
+        pi.treeBlinkPattern = "random";
     pi.treeOrnamentDensity = std::clamp(pi.treeOrnamentDensity, 0.4, 1.6);
     if (pi.treeNeedles != "off" && pi.treeNeedles != "medium" && pi.treeNeedles != "high" && pi.treeNeedles != "ultra")
         pi.treeNeedles = caps::kDesktop ? "high" : "off";

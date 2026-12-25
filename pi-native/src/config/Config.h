@@ -135,9 +135,10 @@ struct PiSettings {
     // Christmas tree mode settings
     bool includeChristmasInRandom = false;  // seasonal mode: excluded from Random mode unless opted in
     double treeRegenInterval = 90.0;        // seconds before auto-generating a brand-new procedural tree
-    std::string treeTheme = "random";       // "random"|"classic"|"winter"|"jewel"|"peppermint"|"woodland"|"adaptive"
-    std::string treeLightStyle = "random";  // "random"|"string"|"fairy"|"cluster"|"cascade"
-    double treeOrnamentDensity = 1.0;       // 0.4..1.6 ornament/garland density multiplier
+    std::string treeTheme = "random";         // "random"|"classic"|"winter"|"jewel"|"peppermint"|"woodland"|"adaptive"
+    std::string treeLightStyle = "random";    // "random"|"string"|"fairy"|"cluster"|"cascade"
+    std::string treeBlinkPattern = "random";  // "random"|"combination"|"waves"|"sequential"|"slo_glo"|"chasing"|"slow_fade"|"twinkle"|"steady"|"red_tip"|"red_tip_parallel"|"thermal_flasher"|"marquee"
+    double treeOrnamentDensity = 1.0;         // 0.4..1.6 ornament/garland density multiplier
     std::string treeNeedles = "off";        // "off"|"medium"|"high"|"ultra" (instanced 3D pine needles; desktop default "high")
 
     // UX, kiosk & screensaver

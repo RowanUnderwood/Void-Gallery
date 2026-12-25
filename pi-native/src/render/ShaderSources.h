@@ -727,6 +727,242 @@ void main() {
 }
 )";
 
+// ----------------------------------------------------------------------------- Christmas physical 3D light bulbs
+// Hardware-instanced 3D sockets, tapered glass mini-bulbs, vintage floral reflector cups,
+// cluster micro-LEDs, and cascade/fairy drops seated on physical tree wires (desktop).
+inline const char* kTreeBulbVS = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNrm;
+layout(location = 2) in vec2 aMeta;       // x: partId (0 socket, 1 glass bulb, 2 floral cup), y: facet/petal ridge
+layout(location = 3) in vec4 aLocal;      // xyz: local pos, w: filament core height
+layout(location = 4) in vec4 iRow0;
+layout(location = 5) in vec4 iRow1;
+layout(location = 6) in vec4 iRow2;
+layout(location = 7) in vec4 iColorPhase; // rgb: sRGB tint, w: twinkle phase
+layout(location = 8) in vec4 iAnim;       // x: freq, y: cascadeOrder, z: style (0..3), w: glowGain
+uniform mat4 uView;
+uniform mat4 uProj;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec2 vMeta;
+out vec4 vLocal;
+out vec4 vColorPhase;
+out vec4 vAnim;
+out float vFogDepth;
+void main() {
+  vec4 lp = vec4(aPos, 1.0);
+  vec3 wPos = vec3(dot(iRow0, lp), dot(iRow1, lp), dot(iRow2, lp));
+  vWorld = wPos;
+  vec3 wn = vec3(dot(iRow0.xyz, aNrm), dot(iRow1.xyz, aNrm), dot(iRow2.xyz, aNrm));
+  vNormal = normalize(wn);
+  vMeta = aMeta;
+  vLocal = aLocal;
+  vColorPhase = iColorPhase;
+  vAnim = iAnim;
+  vec4 mv = uView * vec4(wPos, 1.0);
+  vFogDepth = -mv.z;
+  gl_Position = uProj * mv;
+}
+)";
+
+inline const char* kTreeBulbFS = "#version 300 es\nprecision highp float;\n" IT_GLSL_COMMON IT_GLSL_LIGHT_UBO R"(
+uniform vec3 uCamPos;
+uniform vec3 uAmbient;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform float uTime;
+uniform float uAudioBoost;
+uniform int uBlinkPattern;
+uniform int uHdrOut;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec2 vMeta;
+in vec4 vLocal;
+in vec4 vColorPhase;
+in vec4 vAnim;
+in float vFogDepth;
+out vec4 fragColor;
+
+// Authentic incandescent thermal snap ON + warm amber exponential cool-down OFF.
+vec2 incandescentPulse(float cyc, float duty) {
+  if (cyc < duty) {
+    float rise = smoothstep(0.0, 0.055, cyc);
+    return vec2(rise, (1.0 - rise) * 0.55);
+  }
+  float decay = exp(-(cyc - duty) * 14.0);
+  return vec2(decay, clamp(decay * 1.45, 0.0, 1.0));
+}
+
+void main() {
+  vec3 n = normalize(vNormal);
+  if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCamPos - vWorld);
+  float ndv = max(dot(n, v), 1e-4);
+  float om = clamp(1.0 - ndv, 0.0, 1.0);
+  float fres = om * om * om;
+
+  vec3 bulbLin = srgbToLin(vColorPhase.rgb);
+  float phase = vColorPhase.w;
+  float freq = vAnim.x;
+  float strandU = vAnim.y;
+  int flags = int(vAnim.z + 0.5);
+  int ch = flags & 3;
+  int sec = (flags >> 2) & 3;
+  bool isSeriesRedTip = ((flags & 16) != 0);
+  bool isParallelRedTip = ((flags & 32) != 0);
+  float gain = vAnim.w;
+
+  // Resolve active pattern (0 = Combination auto-cycles through all 11 modern & retro modes every 10 s).
+  int pat = uBlinkPattern;
+  if (pat == 0) {
+    int idx = int(mod(floor(max(uTime, 0.0) * 0.1), 11.0));
+    if (idx == 0) pat = 1;
+    else if (idx == 1) pat = 3;
+    else if (idx == 2) pat = 2;
+    else if (idx == 3) pat = 4;
+    else if (idx == 4) pat = 6;
+    else if (idx == 5) pat = 8;
+    else if (idx == 6) pat = 11;
+    else if (idx == 7) pat = 5;
+    else if (idx == 8) pat = 9;
+    else if (idx == 9) pat = 10;
+    else pat = 7;
+  }
+
+  float tw = 1.0;
+  float warmth = 0.0;
+  if (pat == 1) {  // In Waves
+    float w = 0.5 + 0.5 * sin(uTime * 2.6 - float(ch) * 1.5707963 - strandU * 6.2831853);
+    tw = 0.08 + 0.92 * (w * w);
+  } else if (pat == 2) {  // Sequential
+    float cyc = fract(uTime * 0.28) * 8.0;
+    float fch = float(ch);
+    float s = cyc < 4.0 ? smoothstep(fch - 0.14, fch + 0.14, cyc)
+                        : (1.0 - smoothstep(fch + 3.86, fch + 4.14, cyc));
+    tw = 0.05 + 0.95 * s;
+  } else if (pat == 3) {  // Slo-Glo
+    float w = 0.5 + 0.5 * sin(uTime * 1.5 + (((ch & 1) != 0) ? PI : 0.0));
+    tw = 0.06 + 0.94 * (w * w);
+  } else if (pat == 4) {  // Chasing / Flash
+    float macro = fract(uTime * 0.22);
+    if (macro < 0.68) {
+      float st = uTime * 5.8;
+      int cur = int(mod(floor(st), 4.0));
+      int prev = (cur + 3) & 3;
+      float f = fract(st);
+      if (ch == cur) tw = 1.0;
+      else if (ch == prev) tw = max(0.06, exp(-f * 5.0));
+      else tw = 0.06;
+    } else {
+      int tog = int(mod(floor(uTime * 7.5), 2.0));
+      tw = ((ch & 1) == tog) ? 1.0 : 0.08;
+    }
+  } else if (pat == 5) {  // Slow Fade
+    float w = 0.5 + 0.5 * sin(uTime * 1.15);
+    tw = 0.04 + 0.96 * (w * w);
+  } else if (pat == 6) {  // Twinkle / Flash
+    float chB = 0.5 + 0.5 * sin(uTime * 4.8 + float(ch) * 1.5707963);
+    float sp = 0.5 + 0.5 * sin(uTime * (freq * 1.85) + phase);
+    float sp2 = sp * sp;
+    tw = 0.12 + 0.88 * max((chB * chB * chB) * 0.72, sp2 * sp2);
+  } else if (pat == 7) {  // Steady On
+    tw = 0.96 + 0.04 * sin(uTime * 1.2 + phase);
+  } else if (pat == 8) {  // Retro: Red-Tip Bimetallic Flasher (4 series-wired sections)
+    float per = sec == 0 ? 1.93 : sec == 1 ? 2.37 : sec == 2 ? 2.79 : 3.17;
+    float dut = sec == 0 ? 0.58 : sec == 1 ? 0.54 : sec == 2 ? 0.62 : 0.56;
+    float off = sec == 0 ? 0.11 : sec == 1 ? 0.43 : sec == 2 ? 0.71 : 0.27;
+    vec2 pw = incandescentPulse(fract(uTime / per + off), dut);
+    tw = pw.x;
+    warmth = pw.y;
+  } else if (pat == 9) {  // Retro: Red-Tip Bimetallic Flasher (parallel organic random twinkle)
+    if (!isParallelRedTip) {
+      tw = 0.95 + 0.05 * sin(uTime * 1.3 + phase);
+    } else {
+      float per = 1.25 + 0.42 * clamp(freq - 1.0, 0.0, 4.0);
+      float dut = 0.46 + 0.14 * sin(phase * 3.1);
+      vec2 pw = incandescentPulse(fract(uTime / per + phase * 0.15915494), dut);
+      tw = pw.x;
+      warmth = pw.y;
+    }
+  } else if (pat == 10) {  // Retro: Plug-In Thermal Flasher (whole tree pulse)
+    vec2 pw = incandescentPulse(fract(uTime / 1.65), 0.56);
+    tw = pw.x;
+    warmth = pw.y;
+  } else {  // 11: Retro Marquee Chaser (3-circuit rotary switch + filament persistence)
+    int circ = ch - (ch / 3) * 3;
+    float st = uTime * 3.8;
+    int act = int(mod(floor(st), 3.0));
+    int prev = act == 0 ? 2 : (act - 1);
+    float f = fract(st);
+    if (circ == act) {
+      float rise = smoothstep(0.0, 0.14, f);
+      warmth = (1.0 - rise) * 0.45;
+      tw = 0.10 + 0.90 * rise;
+    } else if (circ == prev) {
+      float tail = exp(-f * 4.5);
+      warmth = clamp(tail * 1.2, 0.0, 1.0);
+      tw = 0.04 + 0.85 * tail;
+    } else {
+      tw = 0.03;
+    }
+  }
+
+  float glow = tw * uAudioBoost * gain;
+  // Warm amber filament color-temperature shift as retro incandescent bulbs cool down.
+  vec3 litTint = mix(bulbLin, vec3(1.0, 0.28, 0.03), warmth * 0.68);
+  bool paintRedTip = (pat == 8 && isSeriesRedTip) || (pat == 9 && isParallelRedTip);
+
+  vec3 col = vec3(0.0);
+  if (vMeta.x < 0.5) {
+    // Molded dark forest-green PVC socket / heat-shrink collar with realistic self-spill glow on top shoulder.
+    vec3 pvc = vec3(0.008, 0.022, 0.011);
+    vec3 envUp = vec3(0.10, 0.14, 0.22) + uAmbient * 0.5;
+    vec3 envDown = vec3(0.14, 0.10, 0.06) + uAmbient * 0.25;
+    vec3 hemi = mix(envDown, envUp, 0.5 + 0.5 * n.y);
+    col = pvc * (uAmbient + hemi) * (1.0 / PI);
+    col += vec3(0.18, 0.22, 0.20) * (fres * 0.45);
+    float shoulder = smoothstep(-0.36, 0.04, vLocal.y);
+    float upCatch = 0.35 + 0.65 * max(dot(n, normalize(vec3(vLocal.x, 0.85, vLocal.z))), 0.0);
+    col += litTint * (shoulder * upCatch * 0.62 * glow);
+  } else if (vMeta.x < 1.5) {
+    // Tapered colored glass bulb envelope with bright white-hot inner filament core & pinched-pip highlight.
+    float redCap = paintRedTip ? smoothstep(0.54, 0.70, vLocal.y) : 0.0;
+    vec3 glassTint = mix(bulbLin, vec3(0.78, 0.014, 0.010), redCap);
+    vec3 emitTint = mix(litTint, vec3(0.95, 0.035, 0.018), redCap * 0.88);
+    float coreY = vLocal.w > 0.01 ? vLocal.w : 0.30;
+    float dy = (vLocal.y - coreY) * 3.6;
+    float coreBand = exp(-dy * dy);
+    float coreView = pow(ndv, 1.65) * coreBand;
+    float pipGlint = smoothstep(0.84, 1.04, vLocal.y) * (0.45 + 0.75 * fres);
+    vec3 glassBase = glassTint * (0.14 + 0.30 * fres + 0.22 * redCap) + vec3(0.32, 0.36, 0.42) * (fres * fres);
+    float bodyGain = uHdrOut == 1 ? 1.15 : 0.90;
+    vec3 glassBody = emitTint * (0.72 + 0.95 * (1.0 - ndv * 0.45) + 0.85 * fres) * bodyGain * glow;
+    float coreGain = uHdrOut == 1 ? 5.8 : 1.75;
+    vec3 hotCore = mix(emitTint, vec3(1.0, 0.98, 0.92), 0.72 * (1.0 - warmth * 0.55)) * coreView * coreGain * glow;
+    vec3 tipSpark = mix(emitTint, vec3(1.0), 0.42) * pipGlint * (uHdrOut == 1 ? 1.25 : 0.60) * glow;
+    col = glassBase + glassBody + hotCore + tipSpark;
+  } else {
+    // Vintage faceted scalloped floral-crown reflector cup catching refractive jewel light & beaded sparkles.
+    float ridge = clamp(vMeta.y, 0.0, 1.0);
+    float rDist = length(vLocal.xz);
+    float innerHeat = exp(-rDist * 3.4) * smoothstep(-0.05, 0.22, vLocal.y);
+    float beadRim = smoothstep(0.32, 0.62, rDist) * (0.45 + 0.85 * smoothstep(0.45, 0.95, ridge));
+    float facetSpec = smoothstep(0.55, 0.98, ridge) * (0.30 + 0.95 * fres);
+    float cupGain = uHdrOut == 1 ? 0.92 : 0.78;
+    vec3 jewelBody = litTint * (0.28 + 1.05 * innerHeat + 0.90 * beadRim + 0.55 * fres) * cupGain * glow;
+    vec3 crystalSpark = mix(litTint, vec3(1.0, 0.99, 0.96), 0.58 * (1.0 - warmth * 0.5)) *
+                        (facetSpec * 1.15 + innerHeat * 0.85) * (uHdrOut == 1 ? 1.25 : 0.65) * glow;
+    col = bulbLin * 0.08 + jewelBody + crystalSpark;
+  }
+
+  if (uHdrOut == 1) {
+    fragColor = vec4(applyFogColor(col, uFogColor, uFogDensity, vFogDepth), 1.0);
+  } else {
+    fragColor = vec4(applyFogColor(linearToSrgb(col), linearToSrgb(uFogColor), uFogDensity, vFogDepth), 1.0);
+  }
+}
+)";
+
 // ----------------------------------------------------------------------------- particle
 // Instanced billboards (fx/Particles.cpp). Sparks and tracers stretch along their screen velocity.
 inline const char* kParticleVS = R"(#version 300 es

@@ -68,20 +68,31 @@ size_t ChristmasMode::texturesNeeded() const {
     return static_cast<size_t>(std::clamp(ctx_.cfg.cur().totalImages, 8, caps::kMaxChristmasImages));
 }
 
+TreeBlinkPattern ChristmasMode::activeBlinkPattern() const {
+    if (const char* envB = std::getenv("IT_TREE_BLINK"); envB && *envB) {
+        TreeBlinkPattern p;
+        if (parseBlinkPattern(envB, p)) return p;
+    }
+    TreeBlinkPattern p;
+    if (parseBlinkPattern(ctx_.cfg.globals.pi.treeBlinkPattern, p)) return p;
+    return tree_.blinkPattern;
+}
+
 std::string ChristmasMode::status() const {
-    char buf[240];
+    char buf[260];
     static const char* kShotNames[] = {"orbit", "canopy", "interior", "ascent"};
+    const char* patName = blinkPatternName(activeBlinkPattern());
     const size_t totalNeedles = static_cast<size_t>(needleInstCount_) * tree_.needlesPerShoot;
     if (totalNeedles > 0) {
         const size_t tris = (static_cast<size_t>(needleIdxCount_) / 3) * static_cast<size_t>(needleInstCount_);
         std::snprintf(buf, sizeof(buf),
-                      "tree: %s  theme %s  needles %zuk (%d shoots, %.2fM tris)  lights %s (%zu)  cam %s",
-                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), totalNeedles / 1000, needleInstCount_,
-                      static_cast<double>(tris) / 1e6, lightStyleName(tree_.lightStyle), tree_.bulbs.size(),
+                      "tree: %s  theme %s  needles %zuk (%.2fM tris)  lights %s/%s (%zu)  cam %s",
+                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), totalNeedles / 1000,
+                      static_cast<double>(tris) / 1e6, lightStyleName(tree_.lightStyle), patName, tree_.bulbs.size(),
                       kShotNames[static_cast<size_t>(shot_) % 4]);
     } else {
-        std::snprintf(buf, sizeof(buf), "tree: %s  theme %s  lights %s (%zu)  topper %s  photos %zu  cam %s",
-                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), lightStyleName(tree_.lightStyle),
+        std::snprintf(buf, sizeof(buf), "tree: %s  theme %s  lights %s/%s (%zu)  topper %s  photos %zu  cam %s",
+                      tree_.silhouetteName.c_str(), tree_.theme.name.c_str(), lightStyleName(tree_.lightStyle), patName,
                       tree_.bulbs.size(), topperName(tree_.topper), photos_.size(),
                       kShotNames[static_cast<size_t>(shot_) % 4]);
     }
@@ -180,8 +191,71 @@ void ChristmasMode::uploadNeedles() {
     needleInstCount_ = static_cast<GLsizei>(tree_.needleShoots.size());
 }
 
+void ChristmasMode::releaseBulbs() {
+    if (bulbVao_) glDeleteVertexArrays(1, &bulbVao_);
+    if (bulbVbo_) glDeleteBuffers(1, &bulbVbo_);
+    if (bulbIbo_) glDeleteBuffers(1, &bulbIbo_);
+    if (bulbInstVbo_) glDeleteBuffers(1, &bulbInstVbo_);
+    bulbVao_ = bulbVbo_ = bulbIbo_ = bulbInstVbo_ = 0;
+    bulbIdxCount_ = bulbInstCount_ = 0;
+}
+
+void ChristmasMode::uploadBulbs() {
+    releaseBulbs();
+    if (tree_.bulbProto.verts.empty() || tree_.bulbProto.idx.empty() || tree_.bulbInstances.empty()) return;
+
+    glGenVertexArrays(1, &bulbVao_);
+    glGenBuffers(1, &bulbVbo_);
+    glGenBuffers(1, &bulbIbo_);
+    glGenBuffers(1, &bulbInstVbo_);
+
+    glBindVertexArray(bulbVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, bulbVbo_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(tree_.bulbProto.verts.size() * sizeof(gl::Vertex)),
+                 tree_.bulbProto.verts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bulbIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(tree_.bulbProto.idx.size() * sizeof(uint32_t)),
+                 tree_.bulbProto.idx.data(), GL_STATIC_DRAW);
+
+    const GLsizei vStride = sizeof(gl::Vertex);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, pos)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, nrm)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, uv)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, vStride, reinterpret_cast<void*>(offsetof(gl::Vertex, tan)));
+
+    glBindBuffer(GL_ARRAY_BUFFER, bulbInstVbo_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(tree_.bulbInstances.size() * sizeof(BulbInstance)),
+                 tree_.bulbInstances.data(), GL_STATIC_DRAW);
+    const GLsizei iStride = sizeof(BulbInstance);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, iStride, reinterpret_cast<void*>(offsetof(BulbInstance, row0)));
+    glVertexAttribDivisor(4, 1);
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, iStride, reinterpret_cast<void*>(offsetof(BulbInstance, row1)));
+    glVertexAttribDivisor(5, 1);
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, iStride, reinterpret_cast<void*>(offsetof(BulbInstance, row2)));
+    glVertexAttribDivisor(6, 1);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, iStride,
+                          reinterpret_cast<void*>(offsetof(BulbInstance, colorPhase)));
+    glVertexAttribDivisor(7, 1);
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, iStride, reinterpret_cast<void*>(offsetof(BulbInstance, anim)));
+    glVertexAttribDivisor(8, 1);
+
+    glBindVertexArray(0);
+    bulbIdxCount_ = static_cast<GLsizei>(tree_.bulbProto.idx.size());
+    bulbInstCount_ = static_cast<GLsizei>(tree_.bulbInstances.size());
+}
+
 void ChristmasMode::clearTree() {
     releaseNeedles();
+    releaseBulbs();
     foliageMesh_.release();
     ornamentsMesh_.release();
     glassMesh_.release();
@@ -201,6 +275,9 @@ void ChristmasMode::buildTree() {
     TreeGenParams p;
     p.themeName = pi.treeTheme;
     p.lightStyleName = pi.treeLightStyle;
+    if (const char* envL = std::getenv("IT_TREE_LIGHTS"); envL && *envL) p.lightStyleName = envL;
+    p.blinkPatternName = pi.treeBlinkPattern;
+    if (const char* envB = std::getenv("IT_TREE_BLINK"); envB && *envB) p.blinkPatternName = envB;
     p.adaptiveAccentSrgb =
         glm::pow(glm::clamp(ctx_.accentColor, glm::vec3(0.08f), glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
     p.ornamentDensity = static_cast<float>(pi.treeOrnamentDensity);
@@ -218,6 +295,7 @@ void ChristmasMode::buildTree() {
     tree_ = generateChristmasTree(p, rng_);
     foliageMesh_.upload(tree_.foliage.verts, tree_.foliage.idx);
     uploadNeedles();
+    uploadBulbs();
     ornamentsMesh_.upload(tree_.ornaments.verts, tree_.ornaments.idx);
     glassMesh_.upload(tree_.glass.verts, tree_.glass.idx);
     presentMeshes_.resize(tree_.presents.size());
@@ -489,15 +567,35 @@ void ChristmasMode::uploadTreeLights() const {
     const ModeSettings& s = ctx_.cfg.cur();
     const float audioGain = 1.0f + ctx_.audioEnergy * static_cast<float>(ctx_.cfg.globals.pi.audioSensitivity) * 0.8f;
     const float intensity = static_cast<float>(s.lightIntensity) * audioGain;
+    const TreeBlinkPattern pat = activeBlinkPattern();
 
     gl::LightUboData d{};
     const int n = std::min<int>(static_cast<int>(tree_.clusterLights.size()), gl::kMaxUboLights);
     for (int i = 0; i < n; ++i) {
         const auto& cl = tree_.clusterLights[i];
-        const float tw = cl.isTopper ? (0.90f + 0.10f * std::sin(time_ * 2.4f))
-                                     : (0.78f + 0.22f * std::sin(time_ * 2.1f + cl.phase));
+        float tw = 1.0f;
+        float warmth = 0.0f;
+        if (cl.isTopper) {
+            tw = 0.90f + 0.10f * std::sin(time_ * 2.4f);
+            // Keep topper softly illuminated even during full-tree dark pulses so the tree silhouette reads cleanly.
+            if (pat == TreeBlinkPattern::ThermalFlasher || pat == TreeBlinkPattern::SlowFade) {
+                const float globalPulse = evalTreeBlink(pat, time_, 0, 0, 0.0f, 0.0f, 2.0f, false, &warmth);
+                tw *= (0.42f + 0.58f * globalPulse);
+            }
+        } else {
+            const float f = std::clamp((cl.pos.y - tree_.baseY) / std::max(tree_.height, 1.0f), 0.0f, 0.999f);
+            const int sec = std::clamp(static_cast<int>(f * 4.0f), 0, 3);
+            const float b = evalTreeBlink(pat, time_, i & 3, sec, 1.0f - f, cl.phase, 2.2f, true, &warmth);
+            // Blend gently with a subtle ambient floor so foliage never snaps into sterile pitch-black.
+            const float floorLevel = (pat == TreeBlinkPattern::ThermalFlasher || pat == TreeBlinkPattern::RedTipSeries)
+                                         ? 0.14f
+                                         : 0.30f;
+            tw = floorLevel + (1.0f - floorLevel) * b;
+        }
+        const glm::vec3 tint = glm::mix(cl.linearColor, glm::vec3(1.0f, 0.30f, 0.04f) * glm::length(cl.linearColor),
+                                        warmth * 0.45f);
         d.posRange[i] = glm::vec4(cl.pos, cl.range);
-        d.colorPow[i] = glm::vec4(cl.linearColor * intensity * tw, 1.0f);
+        d.colorPow[i] = glm::vec4(tint * intensity * tw, 1.0f);
         d.dirCos[i] = glm::vec4(0.0f, 0.0f, 1.0f, -2.0f);  // omnidirectional point light
         d.penShadow[i] = glm::vec4(-2.0f, -1.0f, 0.0f, 0.0f);
     }
@@ -538,28 +636,27 @@ void ChristmasMode::update(float dt, float time) {
     const float audioBoost = 1.0f + ctx_.audioEnergy * static_cast<float>(ctx_.cfg.globals.pi.audioSensitivity) * 0.7f;
     const glm::vec3 camPos = ctx_.cam.pos;
     const glm::vec3 camFwd = ctx_.cam.forward();
+    const TreeBlinkPattern pat = activeBlinkPattern();
     for (const auto& b : tree_.bulbs) {
         const glm::vec3 toB = b.pos - camPos;
         if (glm::dot(toB, camFwd) < -1.5f) continue;  // behind camera
-        float tw = 1.0f;
-        if (tree_.lightStyle == TreeLightStyle::Cascade) {
-            const float w = 0.5f + 0.5f * std::sin(time_ * 3.8f - b.cascadeOrder * 9.5f + b.phase);
-            tw = 0.30f + 0.70f * (w * w * w);
-        } else if (tree_.lightStyle == TreeLightStyle::Fairy) {
-            const float w = 0.5f + 0.5f * std::sin(time_ * b.freq + b.phase);
-            tw = 0.42f + 0.58f * (w * w);
-        } else {
-            tw = 0.72f + 0.28f * std::sin(time_ * b.freq + b.phase);
-        }
+        float warmth = 0.0f;
+        const float tw = evalTreeBlink(pat, time_, b.channel, b.section, b.cascadeOrder, b.phase, b.freq,
+                                       b.parallelFlasher, &warmth);
+        if (tw < 0.035f) continue;  // bulb is unlit glass (3D mesh remains visible on its wire)
         // Limit close-up angular inflation so nearby bulbs stay crisp fairy points instead of huge overlapping quads.
+        // When physical 3D bulbs are rendered on desktop, keep halos delicate so glass bulbs & floral cups read clearly.
         const float dCam = glm::length(toB);
-        const float nearCap = caps::kDesktop ? std::clamp(dCam / 14.0f, 0.42f, 1.0f)
-                                             : std::clamp(dCam / 24.0f, 0.28f, 1.0f);
+        const bool has3DBulbs = bulbInstCount_ > 0;
+        const float nearCap = has3DBulbs       ? std::clamp(dCam / 30.0f, 0.14f, 0.72f)
+                              : caps::kDesktop ? std::clamp(dCam / 14.0f, 0.42f, 1.0f)
+                                               : std::clamp(dCam / 24.0f, 0.28f, 1.0f);
+        const glm::vec3 pCol = glm::mix(b.color, glm::vec3(1.0f, 0.52f, 0.16f), warmth * 0.65f);
         fx::Particle p;
         p.pos = b.pos;
-        p.size0 = p.size1 = b.size * (0.85f + 0.25f * tw) * nearCap;
-        p.c0 = p.c1 = glm::vec4(b.color, std::clamp(tw * audioBoost, 0.2f, 1.0f));
-        p.hdrBoost = (b.starFlare ? 3.8f : 2.6f) * audioBoost;
+        p.size0 = p.size1 = b.size * (0.72f + 0.38f * tw) * nearCap * (has3DBulbs ? (b.starFlare ? 0.92f : 0.60f) : 1.0f);
+        p.c0 = p.c1 = glm::vec4(pCol, std::clamp(tw * audioBoost * (has3DBulbs ? 0.55f : 1.0f), 0.02f, 1.0f));
+        p.hdrBoost = (b.starFlare ? (has3DBulbs ? 2.8f : 3.8f) : (has3DBulbs ? 1.55f : 2.6f)) * audioBoost;
         p.sprite = b.starFlare ? fx::Sprite::Star : fx::Sprite::Dot;
         p.blend = fx::Blend::Add;
         lightParticles_.addTransient(p);
@@ -710,6 +807,27 @@ void ChristmasMode::render() {
         ++ctx_.gfx.drawCalls;
     }
     glDepthMask(GL_TRUE);
+
+    // 1b. Hardware-instanced 3D physical Christmas bulbs, sockets & floral reflector cups (desktop)
+    if (bulbInstCount_ > 0) {
+        const float audioBoost = 1.0f + ctx_.audioEnergy * static_cast<float>(pi.audioSensitivity) * 0.7f;
+        auto& bsh = ctx_.gfx.treeBulb;
+        bsh.use();
+        bsh.set("uView", cam.view());
+        bsh.set("uProj", cam.proj());
+        bsh.set("uCamPos", cam.pos);
+        bsh.set("uAmbient", ambient);
+        bsh.set("uFogColor", ctx_.gfx.fogColor);
+        bsh.set("uFogDensity", fog);
+        bsh.set("uTime", time_);
+        bsh.set("uAudioBoost", audioBoost);
+        bsh.set("uBlinkPattern", static_cast<int>(activeBlinkPattern()));
+        bsh.set("uHdrOut", ctx_.gfx.hdrOut ? 1 : 0);
+        glBindVertexArray(bulbVao_);
+        glDrawElementsInstanced(GL_TRIANGLES, bulbIdxCount_, GL_UNSIGNED_INT, nullptr, bulbInstCount_);
+        glBindVertexArray(0);
+        ++ctx_.gfx.drawCalls;
+    }
 
     // 2. Framed photo ornaments, snow-globe interior photos, polaroids & present photo tags (illuminated by tree lights!)
     auto& csh = ctx_.gfx.card;

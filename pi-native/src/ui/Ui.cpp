@@ -451,6 +451,22 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
                                       {"random", "classic", "winter", "jewel", "peppermint", "woodland", "adaptive"});
                 a.rebuild |= comboStr("Light Style", pi.treeLightStyle,
                                       {"random", "string", "fairy", "cluster", "cascade"});
+                {
+                    static const char* kBlinkIds[] = {
+                        "random",      "combination", "waves",   "sequential",     "slo_glo",         "chasing",
+                        "slow_fade",   "twinkle",     "steady",  "red_tip",        "red_tip_parallel",
+                        "thermal_flasher", "marquee"};
+                    static const char* kBlinkLabels[] = {
+                        "Random",                 "Combination (Auto)",  "In Waves",
+                        "Sequential",             "Slo-Glo",             "Chasing / Flash",
+                        "Slow Fade",              "Twinkle / Flash",     "Steady On",
+                        "Retro: Red-Tip Series",  "Retro: Red-Tip Random",
+                        "Retro: Plug-In Thermal", "Retro: Marquee Chaser"};
+                    int cur = 0;
+                    for (int i = 0; i < 13; ++i)
+                        if (pi.treeBlinkPattern == kBlinkIds[i]) cur = i;
+                    if (ImGui::Combo("Light Pattern", &cur, kBlinkLabels, 13)) pi.treeBlinkPattern = kBlinkIds[cur];
+                }
                 if (caps::kDesktop) {
                     a.rebuild |= comboStr("Pine Needles", pi.treeNeedles, {"off", "medium", "high", "ultra"});
                 }

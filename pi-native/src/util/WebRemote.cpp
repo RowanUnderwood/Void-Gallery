@@ -240,6 +240,8 @@ function renderModeTab(cfg,pi,m,caps){
       sliderHtml('creg','New Tree Every (s)',pi.treeRegenInterval,20,600,5,0,"setPi('treeRegenInterval',+this.value)")+
       selectHtml('Tree Theme',pi.treeTheme,['random','classic','winter','jewel','peppermint','woodland','adaptive'],"setPi('treeTheme',this.value,{rebuild:true})")+
       selectHtml('Light Style',pi.treeLightStyle,['random','string','fairy','cluster','cascade'],"setPi('treeLightStyle',this.value,{rebuild:true})")+
+      selectHtml('Light Pattern',pi.treeBlinkPattern||'random',[['random','Random'],['combination','Combination (Auto)'],['waves','In Waves'],['sequential','Sequential'],['slo_glo','Slo-Glo'],['chasing','Chasing / Flash'],['slow_fade','Slow Fade'],['twinkle','Twinkle / Flash'],['steady','Steady On'],['red_tip','Retro: Red-Tip Series'],['red_tip_parallel','Retro: Red-Tip Random'],['thermal_flasher','Retro: Plug-In Thermal'],['marquee','Retro: Marquee Chaser']],"setPi('treeBlinkPattern',this.value)")+
+      (caps.desktop?selectHtml('Pine Needles',pi.treeNeedles||'high',['off','medium','high','ultra'],"setPi('treeNeedles',this.value,{rebuild:true})"):'')+
       sliderHtml('cdns','Ornament Density',pi.treeOrnamentDensity,0.4,1.6,0.05,2,"setPi('treeOrnamentDensity',+this.value,{rebuild:true})")+
       sliderHtml('cpho','Photo Ornaments',m.totalImages,8,caps.maxChristmasImages||44,1,0,"setModeField('totalImages',+this.value,{resetReload:true})")+
       selectHtml('Regen Transition',pi.regenTransition,['fade','warp','cut'],"setPi('regenTransition',this.value)");

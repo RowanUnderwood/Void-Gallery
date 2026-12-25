@@ -56,11 +56,14 @@ private:
     void clearTree();
     void uploadNeedles();
     void releaseNeedles();
+    void uploadBulbs();
+    void releaseBulbs();
     void processSpawns();
     void rebuildPhotoFrames();
     void updateCamera(float dt);
     void updateSnow(float dt);
     void uploadTreeLights() const;
+    TreeBlinkPattern activeBlinkPattern() const;
     glm::mat4 presentMatrix(size_t i) const;
     glm::mat4 photoMatrix(const PhotoItem& item) const;
 
@@ -82,6 +85,14 @@ private:
     GLuint needleInstVbo_ = 0;
     GLsizei needleIdxCount_ = 0;
     GLsizei needleInstCount_ = 0;
+
+    // Instanced 3D physical light bulbs (desktop)
+    GLuint bulbVao_ = 0;
+    GLuint bulbVbo_ = 0;
+    GLuint bulbIbo_ = 0;
+    GLuint bulbInstVbo_ = 0;
+    GLsizei bulbIdxCount_ = 0;
+    GLsizei bulbInstCount_ = 0;
 
     std::vector<TreePhotoSlot> pendingSlots_;
     std::vector<PhotoItem> photos_;
