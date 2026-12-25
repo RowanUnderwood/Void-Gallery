@@ -195,12 +195,19 @@ bool Ui::processEvent(const SDL_Event& e) {
 
 bool Ui::wantsKeyboard() const { return ImGui::GetIO().WantTextInput; }
 
-void Ui::beginFrame(int logicalW, int logicalH) {
+void Ui::beginFrame(int logicalW, int logicalH, bool overrideMouse, glm::vec2 mousePos) {
+    if (logicalW != lastDisplayW_ || logicalH != lastDisplayH_) {
+        lastDisplayW_ = logicalW;
+        lastDisplayH_ = logicalH;
+        resetWindowSize_ = true;
+        resetWindowPos_ = true;
+    }
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(logicalW), static_cast<float>(logicalH));
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    if (overrideMouse) io.AddMousePosEvent(mousePos.x, mousePos.y);
     ImGui::NewFrame();
 }
 
@@ -322,14 +329,22 @@ UiActions Ui::settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc)
 
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
     const float fontPx = ImGui::GetFontSize();
-    const float winW = std::clamp(fontPx * 29.0f, 440.0f, ds.x * 0.48f);
-    const float winH = std::min(ds.y * 0.88f, std::max(ds.y * 0.72f, fontPx * 36.0f));
+    const bool portrait = ds.x < ds.y;
+    const float maxW = std::max(280.0f, ds.x * (portrait ? 0.88f : 0.48f));
+    const float minW = std::min(440.0f, maxW);
+    const float winW = std::clamp(fontPx * 29.0f, minW, maxW);
+    const float winH = std::clamp(std::max(ds.y * 0.72f, fontPx * 36.0f), std::min(280.0f, ds.y * 0.90f), ds.y * 0.88f);
     const ImGuiCond sizeCond = resetWindowSize_ ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    const ImGuiCond posCond = resetWindowPos_ ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
     resetWindowSize_ = false;
-    ImGui::SetNextWindowPos(ImVec2(ds.x - 16.0f * scale_, 16.0f * scale_), ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    resetWindowPos_ = false;
+    ImGui::SetNextWindowPos(ImVec2(ds.x - 16.0f * scale_, 16.0f * scale_), posCond, ImVec2(1, 0));
     ImGui::SetNextWindowSize(ImVec2(winW, winH), sizeCond);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(winW * 0.85f, ds.x * 0.45f), 280.0f),
-                                        ImVec2(ds.x * 0.85f, ds.y * 0.94f));
+    const float cMaxW = std::max(280.0f, ds.x * (portrait ? 0.94f : 0.85f));
+    const float cMinW = std::min(winW * 0.85f, cMaxW);
+    const float cMaxH = std::max(240.0f, ds.y * 0.94f);
+    const float cMinH = std::min(280.0f, cMaxH);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(cMinW, cMinH), ImVec2(cMaxW, cMaxH));
     const char* title = pc.configMode ? "Image Tunnel Screensaver Settings" : "Image Tunnel Settings  (H to hide)";
     if (!ImGui::Begin(title, pc.configMode ? nullptr : &settingsVisible)) {
         ImGui::End();

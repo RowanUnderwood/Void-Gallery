@@ -933,21 +933,25 @@ void App::handleEvents() {
             }
             if (!running_) return;
         }
-        // Rotated monitor: the mouse still reports motion in the user's frame (right = right on the
-        // physical desk), but SDL's cursor lives in the unrotated scan-out. So track our own cursor
-        // in logical (rotated) coordinates from relative motion and hand that to ImGui and modes.
+        // Rotated monitor: on KMSDRM (Pi, no OS cursor) track a virtual pointer from relative motion.
+        // On desktop, map the real OS cursor through the exact inverse of kPresentVS so the native
+        // arrow pointer stays un-trapped and clicks the exact rotated pixel beneath it.
+        const int rotation = cfg_.globals.pi.rotation;
+        const glm::vec2 scaleToPx = glm::vec2(screenW_, screenH_) / glm::vec2(std::max(1, winW), std::max(1, winH));
         if (e.type == SDL_MOUSEMOTION) {
             if (relativeMouse_) {
                 cursor_ = glm::clamp(cursor_ + glm::vec2(e.motion.xrel, e.motion.yrel), glm::vec2(0.0f),
                                      glm::vec2(logicalW_ - 1, logicalH_ - 1));
             } else {
-                cursor_ = glm::vec2(e.motion.x, e.motion.y) * glm::vec2(screenW_, screenH_) /
-                          glm::vec2(std::max(1, winW), std::max(1, winH));
+                cursor_ = screenToLogical(glm::vec2(e.motion.x, e.motion.y) * scaleToPx, screenW_, screenH_, rotation);
             }
             e.motion.x = static_cast<Sint32>(cursor_.x);
             e.motion.y = static_cast<Sint32>(cursor_.y);
         }
         if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
+            if (!relativeMouse_) {
+                cursor_ = screenToLogical(glm::vec2(e.button.x, e.button.y) * scaleToPx, screenW_, screenH_, rotation);
+            }
             e.button.x = static_cast<Sint32>(cursor_.x);
             e.button.y = static_cast<Sint32>(cursor_.y);
         }
@@ -1344,12 +1348,20 @@ void App::frame() {
     logicalW_ = std::max(1, (rotation == 90 || rotation == 270) ? screenH_ : screenW_);
     logicalH_ = std::max(1, (rotation == 90 || rotation == 270) ? screenW_ : screenH_);
 
-    const bool wantRelative = rotation != 0;
+    const bool wantRelative = !caps::kDesktop && rotation != 0;
     if (wantRelative != relativeMouse_) {
         relativeMouse_ = wantRelative;
         SDL_SetRelativeMouseMode(wantRelative ? SDL_TRUE : SDL_FALSE);
         cursor_ = glm::vec2(logicalW_, logicalH_) * 0.5f;
         cursorShown_ = !wantRelative;
+    }
+    if (!relativeMouse_ && rotation != 0) {
+        int mx = 0, my = 0, winW = 1, winH = 1;
+        SDL_GetMouseState(&mx, &my);
+        SDL_GetWindowSize(window_, &winW, &winH);
+        const glm::vec2 sp =
+            glm::vec2(mx, my) * glm::vec2(screenW_, screenH_) / glm::vec2(std::max(1, winW), std::max(1, winH));
+        cursor_ = screenToLogical(sp, screenW_, screenH_, rotation);
     }
 
     handleEvents();
@@ -1508,7 +1520,7 @@ void App::frame() {
     }
 
     if (needUi && opts_.saver != SaverMode::Preview) {
-        ui_.beginFrame(logicalW_, logicalH_);
+        ui_.beginFrame(logicalW_, logicalH_, rotation != 0 || relativeMouse_, cursor_);
         UiActions welcomeActions;
         if (showWelcome) {
             welcomeActions = ui_.welcomeOverlay();

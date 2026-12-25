@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include <glm/vec2.hpp>
+
 #include "config/Config.h"
 #include "render/GlApi.h"
 
@@ -92,7 +94,7 @@ public:
     bool processEvent(const SDL_Event& e);  // true if ImGui wants the event
     bool wantsKeyboard() const;
 
-    void beginFrame(int logicalW, int logicalH);
+    void beginFrame(int logicalW, int logicalH, bool overrideMouse = false, glm::vec2 mousePos = {0.0f, 0.0f});
     void endFrame();  // renders draw data into the bound framebuffer
 
     UiActions settingsPanel(Config& cfg, float maxAniso, const PanelContext& pc);
@@ -110,8 +112,11 @@ public:
 private:
     bool initialized_ = false;
     int minScreenDim_ = 1080;
+    int lastDisplayW_ = 0;
+    int lastDisplayH_ = 0;
     float scale_ = 1.0f;
     bool resetWindowSize_ = false;
+    bool resetWindowPos_ = false;
     std::string toast_;
     double toastUntil_ = 0;
 };

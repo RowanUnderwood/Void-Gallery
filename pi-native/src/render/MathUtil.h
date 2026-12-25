@@ -97,6 +97,20 @@ inline glm::mat4 screenRotation(int degreesCW) {
     return r;
 }
 
+// Inverse of kPresentVS: maps scan-out pixel coordinates (top-left origin, 0..screenW x 0..screenH)
+// into logical (rotated) UI coordinates (top-left origin, 0..logicalW x 0..logicalH).
+inline glm::vec2 screenToLogical(const glm::vec2& sp, int screenW, int screenH, int degreesCW) {
+    const float sw = static_cast<float>(std::max(1, screenW));
+    const float sh = static_cast<float>(std::max(1, screenH));
+    glm::vec2 out = sp;
+    if (degreesCW == 90) out = {sh - sp.y, sp.x};
+    else if (degreesCW == 180) out = {sw - sp.x, sh - sp.y};
+    else if (degreesCW == 270) out = {sp.y, sw - sp.x};
+    const float lw = (degreesCW == 90 || degreesCW == 270) ? sh : sw;
+    const float lh = (degreesCW == 90 || degreesCW == 270) ? sw : sh;
+    return glm::clamp(out, glm::vec2(0.0f), glm::vec2(std::max(0.0f, lw - 1.0f), std::max(0.0f, lh - 1.0f)));
+}
+
 // Far plane where exp2 fog reaches ~99.8%: anything beyond is drawn as pure fog colour anyway.
 inline float fogFarPlane(float density, float maxFar = 3000.0f) {
     if (density <= 0.0f) return maxFar;

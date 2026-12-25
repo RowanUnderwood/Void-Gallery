@@ -33,6 +33,7 @@
 #include "modes/MakeWay.h"
 #include "modes/MazeGen.h"
 #include "modes/TunnelUv.h"
+#include "render/MathUtil.h"
 #include "util/WebRemote.h"
 
 static int gFailures = 0;
@@ -807,7 +808,31 @@ static void testChristmasTreeGen() {
     }
 }
 
+void testScreenToLogicalRotation() {
+    // Verify screenToLogical() is the exact inverse of kPresentVS for all four monitor rotations.
+    const int sw = 1920, sh = 1080;
+    auto checkCorner = [&](int rot, glm::vec2 screenPt, glm::vec2 expectLogical) {
+        const glm::vec2 got = screenToLogical(screenPt, sw, sh, rot);
+        CHECK(std::abs(got.x - expectLogical.x) <= 1.01f && std::abs(got.y - expectLogical.y) <= 1.01f);
+    };
+    // 0 deg: identity
+    checkCorner(0, {0, 0}, {0, 0});
+    checkCorner(0, {1919, 1079}, {1919, 1079});
+    // 90 deg CW: logical (1080x1920) top-left sits at screen bottom-left (0, 1080); top-right at screen top-left (0, 0)
+    checkCorner(90, {0, 1080}, {0, 0});
+    checkCorner(90, {0, 0}, {1079, 0});
+    checkCorner(90, {1920, 0}, {1079, 1919});
+    // 180 deg: inverted
+    checkCorner(180, {1920, 1080}, {0, 0});
+    checkCorner(180, {0, 0}, {1919, 1079});
+    // 270 deg CW: logical top-left sits at screen top-right (1920, 0); bottom-left at screen top-left (0, 0)
+    checkCorner(270, {1920, 0}, {0, 0});
+    checkCorner(270, {0, 0}, {0, 1919});
+    checkCorner(270, {0, 1080}, {1079, 1919});
+}
+
 int main() {
+    testScreenToLogicalRotation();
     testLocalImages();
     testWebRemoteSplitPost();
     testVideoTimeWindow();
