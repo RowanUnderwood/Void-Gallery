@@ -516,18 +516,23 @@ void addContinuousRibbon(prim::Geometry& out, const std::vector<vec3>& pts, cons
         }
     };
 
-    // Main satin ribbon band (front & back faces with physical thickness)
-    emitStrip(topEdge, botEdge, satin, 1.0f);
-    emitStrip(topEdge, botEdge, satin, -1.0f);
-
-    // Metallic wired-edge gold/silver trim piping along top & bottom edges
+    // Non-overlapping wired-edge metallic trim piping along top & bottom borders (zero coplanar
+    // overlap with the satin center band eliminates oblique-angle z-fighting completely!).
     std::vector<vec3> topInner(n), botInner(n);
     for (size_t i = 0; i < n; ++i) {
         topInner[i] = glm::mix(topEdge[i], botEdge[i], 0.14f);
         botInner[i] = glm::mix(botEdge[i], topEdge[i], 0.14f);
     }
-    emitStrip(topEdge, topInner, edgeTrim, 1.05f);
-    emitStrip(botInner, botEdge, edgeTrim, 1.05f);
+
+    // Center satin ribbon band (front & back faces with physical thickness)
+    emitStrip(topInner, botInner, satin, 1.0f);
+    emitStrip(topInner, botInner, satin, -1.0f);
+
+    // Metallic gold/silver wired edges on both front & back faces sharing the exact seam vertices
+    emitStrip(topEdge, topInner, edgeTrim, 1.0f);
+    emitStrip(topEdge, topInner, edgeTrim, -1.0f);
+    emitStrip(botInner, botEdge, edgeTrim, 1.0f);
+    emitStrip(botInner, botEdge, edgeTrim, -1.0f);
 }
 
 // Continuous smooth cylindrical garland tube along a 3D curve (no gaps or stair-stepped joints).
@@ -1270,12 +1275,13 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         if (placedHanging < wantHangingPhotos && b.tierFrac <= 0.88f) {
             const bool medallion = (placedHanging % 3 == 0);
             const float fSize = rf(rng, 5.2f, 7.6f) * scale;
-            const vec3 pPos = b.tip + outDir * 1.05f + vec3(0, -(fSize * 0.54f + 0.7f), 0);
+            const vec3 pPos = b.tip + outDir * (useNeedles ? 2.35f : 1.05f) + vec3(0, -(fSize * 0.54f + 0.7f), 0);
             if (!spotClear(pPos, fSize * 0.55f)) continue;
             placedItems.push_back({pPos, fSize * 0.55f});
             // Delicate metallic hanging hook connecting branch tip to top of frame
             stamp(tree.ornaments, shapes().cyl8,
-                  segmentTransform(b.tip + outDir * 0.35f, pPos + vec3(0, fSize * 0.50f, 0), 0.07f), hookWire);
+                  segmentTransform(b.tip + outDir * (useNeedles ? 1.25f : 0.35f), pPos + vec3(0, fSize * 0.50f, 0), 0.07f),
+                  hookWire);
             TreePhotoSlot slot;
             slot.kind = medallion ? TreePhotoSlot::Kind::Medallion : TreePhotoSlot::Kind::HangingFrame;
             slot.pos = pPos;
@@ -1339,13 +1345,92 @@ GeneratedTree generateChristmasTree(const TreeGenParams& params, std::mt19937& r
         const vec3 outDir = glm::normalize(vec3(p.x, 0.0f, p.z));
         TreePhotoSlot slot;
         slot.kind = TreePhotoSlot::Kind::GarlandPolaroid;
-        slot.pos = p + outDir * 0.75f + vec3(0, -1.8f, 0);
+        slot.pos = p + outDir * (useNeedles ? 1.85f : 0.75f) + vec3(0, -1.8f, 0);
         slot.normal = outDir;
         slot.yaw = std::atan2(outDir.x, outDir.z) + rf(rng, -0.18f, 0.18f);
         slot.tilt = rf(rng, -0.12f, 0.12f);
         slot.maxSize = rf(rng, 4.8f, 6.4f) * (1.0f - t * 0.25f);
         slot.frameColor = hexColor(0xf6f3ec);  // crisp Polaroid mat
         tree.photoSlots.push_back(slot);
+    }
+
+    // Trim or prune any pine-needle shoots whose outer tips would poke through a framed photo,
+    // Polaroid, or glass snow-globe dome (keeps every photo face and dome crystal-clear!).
+    if (useNeedles && !tree.needleShoots.empty()) {
+        struct PhotoClearance {
+            bool isSphere = false;
+            vec3 center{0.0f};
+            mat3 invRot{1.0f};
+            vec3 halfExt{1.0f};
+            float radius = 1.0f;
+            float boundR = 1.0f;
+        };
+        std::vector<PhotoClearance> clearances;
+        clearances.reserve(tree.photoSlots.size());
+        for (const auto& sl : tree.photoSlots) {
+            if (sl.presentIndex >= 0) continue;  // presents sit safely below baseMinY
+            PhotoClearance c;
+            c.center = sl.pos;
+            if (sl.kind == TreePhotoSlot::Kind::SnowGlobe && sl.globeRadius > 0.1f) {
+                c.isSphere = true;
+                c.radius = sl.globeRadius * 1.14f + 0.42f;
+                c.boundR = c.radius;
+            } else {
+                c.isSphere = false;
+                c.invRot = glm::transpose(mat3(RY(sl.yaw) * RX(sl.tilt)));
+                c.halfExt = {sl.maxSize * 0.56f + 0.45f, sl.maxSize * 0.58f + 0.55f, 0.85f};
+                c.boundR = glm::length(c.halfExt);
+            }
+            clearances.push_back(c);
+        }
+
+        auto pointHits = [](const PhotoClearance& c, const vec3& pt, float pad) {
+            const vec3 d = pt - c.center;
+            if (c.isSphere) return glm::dot(d, d) < (c.radius + pad) * (c.radius + pad);
+            const vec3 lp = c.invRot * d;
+            return std::abs(lp.x) < c.halfExt.x + pad && std::abs(lp.y) < c.halfExt.y + pad &&
+                   std::abs(lp.z) < c.halfExt.z + pad;
+        };
+
+        std::vector<NeedleShootInstance> kept;
+        kept.reserve(tree.needleShoots.size());
+        static constexpr float kSamples[] = {0.0f, 0.22f, 0.44f, 0.66f, 0.88f, 1.08f, 1.28f};
+        for (NeedleShootInstance sh : tree.needleShoots) {
+            const vec3 orig(sh.row0.w, sh.row1.w, sh.row2.w);
+            const vec3 axis(sh.row0.y, sh.row1.y, sh.row2.y);
+            const float L = glm::length(axis);
+            if (L < 1e-4f) continue;
+            const vec3 mid = orig + axis * 0.64f;
+
+            bool keep = true;
+            float maxScale = 1.0f;
+            for (const auto& c : clearances) {
+                const float maxD = c.boundR + L * 0.98f;
+                const vec3 dm = mid - c.center;
+                if (glm::dot(dm, dm) > maxD * maxD) continue;
+                for (float s : kSamples) {
+                    const float pad = (s < 0.05f ? 0.16f : 0.30f) * L;
+                    if (pointHits(c, orig + axis * s, pad)) {
+                        if (s <= 0.44f) {
+                            keep = false;
+                        } else {
+                            maxScale = std::min(maxScale, (s - 0.16f) / 1.28f);
+                            if (maxScale < 0.42f) keep = false;
+                        }
+                        break;
+                    }
+                }
+                if (!keep) break;
+            }
+            if (!keep) continue;
+            if (maxScale < 0.999f) {
+                sh.row0 = vec4(vec3(sh.row0) * maxScale, sh.row0.w);
+                sh.row1 = vec4(vec3(sh.row1) * maxScale, sh.row1.w);
+                sh.row2 = vec4(vec3(sh.row2) * maxScale, sh.row2.w);
+            }
+            kept.push_back(sh);
+        }
+        tree.needleShoots = std::move(kept);
     }
 
     // ------------------------------------------------------------------------- 5. Tree Lights (4 Styles + UBO Clusters)

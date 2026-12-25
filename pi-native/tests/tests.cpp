@@ -21,6 +21,8 @@
 #include <unistd.h>
 #endif
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include "assets/Decoder.h"
 #include "assets/ImageSource.h"
 #include "assets/VideoFrameUtil.h"
@@ -684,6 +686,30 @@ static void testChristmasTreeGen() {
                 for (const auto& v : p.geo.verts) {
                     const float peakY = p.basePos.y + p.bobAmp + v.pos.y;
                     CHECK(peakY <= t.baseMinY - 1.5f);
+                }
+            }
+
+            // 6. Photo & snow-globe needle clearance guard: no needle shoot tip intrudes into any photo face or dome.
+            if (nd > 0) {
+                for (const auto& sl : t.photoSlots) {
+                    if (sl.presentIndex >= 0) continue;
+                    const glm::mat3 invR = glm::transpose(glm::mat3(
+                        glm::rotate(glm::mat4(1.0f), sl.yaw, {0, 1, 0}) *
+                        glm::rotate(glm::mat4(1.0f), sl.tilt, {1, 0, 0})));
+                    for (const auto& sh : t.needleShoots) {
+                        const glm::vec3 orig(sh.row0.w, sh.row1.w, sh.row2.w);
+                        const glm::vec3 axis(sh.row0.y, sh.row1.y, sh.row2.y);
+                        const glm::vec3 tip = orig + axis * 1.15f;
+                        if (sl.kind == TreePhotoSlot::Kind::SnowGlobe && sl.globeRadius > 0.1f) {
+                            CHECK(glm::distance(tip, sl.pos) >= sl.globeRadius * 0.98f);
+                        } else {
+                            const glm::vec3 lp = invR * (tip - sl.pos);
+                            const bool inside = std::abs(lp.x) < sl.maxSize * 0.48f &&
+                                                std::abs(lp.y) < sl.maxSize * 0.48f &&
+                                                std::abs(lp.z) < 0.35f;
+                            CHECK(!inside);
+                        }
+                    }
                 }
             }
         }
